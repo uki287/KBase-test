@@ -1,0 +1,36 @@
+# ---- 依赖 / 构建产物 ----
+frontend/node_modules/
+frontend/dist/
+
+# ---- 数据 / 库 / 索引 ----
+data/
+*.db
+*.db-shm
+*.db-wal
+*.index
+
+# ---- 过程产物 / 日志 / 缓存 ----
+outputs/
+logs/
+__pycache__/
+*.pyc
+*.pyo
+
+# ---- 环境 / 密钥 ----
+.env
+.env.local
+
+# ---- 结项材料排除项 ----
+结项材料/汇报PPT.pptx
+结项材料/05_汇报PPT框架.md
+结项材料/04_答辩Demo脚本.md
+结项材料/ppt/
+
+# ---- 系统 / 编辑器 ----
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ---- 内部工作记忆 ----
+.workbuddy/

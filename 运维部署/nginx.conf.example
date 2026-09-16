@@ -1,0 +1,47 @@
+# ============================================================
+#  KBase 生产 Nginx 配置示例
+#  放置：/etc/nginx/conf.d/kbase.conf   并按实际修改域名/路径/证书
+#  作用：① 托管前端静态资源（frontend/dist） ② 反代后端 API（:8000）
+# ============================================================
+
+# HTTP → HTTPS 跳转
+server {
+    listen 80;
+    server_name your-domain.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name your-domain.com;
+
+    ssl_certificate     /etc/nginx/ssl/your-domain.crt;
+    ssl_certificate_key /etc/nginx/ssl/your-domain.key;
+
+    # ---------- 前端静态资源（SPA） ----------
+    location / {
+        root /opt/KBase/frontend/dist;
+        index index.html;
+        try_files $uri $uri/ /index.html;   # SPA 路由回退，避免刷新 404
+    }
+
+    # ---------- 后端 API 反代 ----------
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # ★ 关键：问答为 SSE 流式输出，必须关闭缓冲，
+        #   否则会出现“憋一大段才吐字 / 一直显示检索中”。
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # 上传大文件时放宽限制（与 MAX_FILE_SIZE_MB 匹配）
+    client_max_body_size 60m;
+}

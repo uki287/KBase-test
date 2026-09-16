@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""kb.py（api/v1）—— 知识库模块：上传/列表/详情/删除/分块管理/重试/文件级参数。
+
+上传走 BackgroundTasks 异步入库（pending→processing→completed/failed），立即返回 task_id；
+每个文档对应一条 task_status（GET /api/tasks/{task_id} 轮询 stage/progress）。
+文件级参数（分块档位/提示词）随上传或单独保存，保存后按新参数重建该文件。
+"""
+from __future__ import annotations
+
+import json
+from typing import List
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile
+
+from ...core import kb_service
+from ...core.deps import require_role, current_ent
+from ...response import AppError, ok
+from ...schemas import ChunkUpdateIn
+
+router = APIRouter(prefix="/kb", tags=["kb"])
+
+
+def _parse_params(raw: str):
+    """解析上传表单里的 params JSON；非法/空返回 None。"""
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+@router.post("/upload", response_model=None)
+def upload(files: List[UploadFile] = File(...),
+           params: str = Form(""),
+           user: dict = Depends(require_role("admin")),
+           background: BackgroundTasks = BackgroundTasks()):
+    ent = current_ent(user)
+    cfg = _parse_params(params)               # 应用于本次上传的所有文件
+    docs, first_task = [], ""
+    for f in files:
+        name = f.filename or "未命名"
+        try:
+            info = kb_service.upload_file(name, f.file.read(), user["username"], cfg,
+                                          enterprise_id=ent)
+        except AppError as e:                      # 格式/大小不合法 → 单文件拒绝，不影响其余
+            docs.append({"file_name": name, "status": "rejected", "message": e.message})
+            continue
+        if info.get("duplicate"):
+            docs.append({"doc_id": info["doc_id"], "file_name": name,
+                         "status": "skipped", "duplicate": True})
+            continue
+        docs.append({"doc_id": info["doc_id"], "file_name": name,
+                     "status": "pending", "duplicate": False,
+                     "task_id": info["task_id"]})
+        first_task = first_task or info["task_id"]
+        background.add_task(kb_service.run_ingest, info["doc_id"], info["path"],
+                            user["username"], info["task_id"], ent)
+    return ok({"task_id": first_task, "docs": docs})
+
+
+@router.get("", response_model=None)
+def list_docs(keyword: str = "", status: str = "",
+              page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+              user: dict = Depends(require_role("admin", "cs"))):
+    return ok(kb_service.list_docs(keyword, status, page, size, current_ent(user)))
+
+
+@router.get("/{doc_id}", response_model=None)
+def get_doc(doc_id: int, user: dict = Depends(require_role("admin", "cs"))):
+    return ok(kb_service.get_doc(doc_id, current_ent(user)))
+
+
+@router.delete("/{doc_id}", response_model=None)
+def delete_doc(doc_id: int, user: dict = Depends(require_role("admin"))):
+    res = kb_service.delete_doc(doc_id, current_ent(user))
+    return ok(res, message="文档已删除并重建索引")
+
+
+@router.put("/{doc_id}/params", response_model=None)
+def save_params(doc_id: int, body: dict,
+                user: dict = Depends(require_role("admin")),
+                background: BackgroundTasks = BackgroundTasks()):
+    """保存文件级分块参数与提示词 → 清空该文件知识块并按新参数重建（后台任务）。"""
+    ent = current_ent(user)
+    info = kb_service.save_doc_params(doc_id, body.get("params"), user["username"], ent)
+    background.add_task(kb_service.run_ingest, info["doc_id"], info["path"],
+                        user["username"], info["task_id"], ent)
+    return ok({"task_id": info["task_id"], "doc_id": doc_id},
+              message="参数已保存，正在按新配置重建该文件…")
+
+
+@router.get("/{doc_id}/chunks", response_model=None)
+def list_chunks(doc_id: int, parent_only: bool = False,
+                page: int = Query(1, ge=1), size: int = Query(100, ge=1, le=500),
+                user: dict = Depends(require_role("admin", "cs"))):
+    return ok(kb_service.list_chunks(doc_id, parent_only, page, size, current_ent(user)))
+
+
+@router.post("/{doc_id}/retry", response_model=None)
+def retry_doc(doc_id: int,
+              user: dict = Depends(require_role("admin")),
+              background: BackgroundTasks = BackgroundTasks()):
+    ent = current_ent(user)
+    info = kb_service.retry_doc(doc_id, ent)
+    background.add_task(kb_service.run_ingest, info["doc_id"], info["path"],
+                        user["username"], info["task_id"], ent)
+    return ok({"task_id": info["task_id"], "doc_id": doc_id})
+
+
+@router.put("/chunks/{chunk_id}", response_model=None)
+def edit_chunk(chunk_id: int, body: ChunkUpdateIn,
+               user: dict = Depends(require_role("admin"))):
+    res = kb_service.update_chunk(chunk_id, body.content, current_ent(user))
+    return ok(res, message="已更新并重建索引")
+
+
+@router.delete("/chunks/{chunk_id}", response_model=None)
+def remove_chunk(chunk_id: int, user: dict = Depends(require_role("admin"))):
+    res = kb_service.delete_chunk(chunk_id, current_ent(user))
+    return ok(res, message="知识块已删除并重建索引")
