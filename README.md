@@ -47,7 +47,7 @@ KBase 用 RAG 解决这个问题：把企业私有文档（pdf / docx / md / txt
 ## 四、跑起来（最简）
 
 ```bash
-pip install -r env/requestment.txt          # 注意：文件名拼写就是 requestment
+pip install -r env/requirements.txt          # 注意：文件名拼写就是 requirements
 cd frontend && npm install && cd ..
 cp 运维部署/.env.example backend/.env       # 至少改 BGE_*_PATH 与 SECRET_KEY
 python -m uvicorn backend.main:app --port 8000
