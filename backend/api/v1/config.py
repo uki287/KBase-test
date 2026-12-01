@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends
 from ...config import settings
 from ...db import (active_llm, audit, create_llm, delete_llm, get_conn,
                    get_llm, list_llm, set_active_llm, update_llm, upsert_config,
+                   get_support,
                    add_sensitive_word, list_sensitive_words, update_sensitive_word,
                    delete_sensitive_word)
 from ...core import sensitive
@@ -23,7 +24,8 @@ from ...core.llm_service import test_connection
 from ...core.security import decrypt_secret, encrypt_secret, mask_secret
 from ...response import AppError, ok
 from ...schemas import (LLMProfileIn, RetrievalConfigIn, RetrievalConfigOut,
-                        SensitiveWordIn, SensitiveWordUpdateIn)
+                        SensitiveWordIn, SensitiveWordUpdateIn,
+                        SupportConfigIn, SupportConfigOut)
 
 router = APIRouter(prefix="/config", tags=["config"])
 _ADMIN = Depends(require_role("admin"))
@@ -46,14 +48,18 @@ def _pub(row) -> dict:
             "is_active": bool(row["is_active"]), "configured": configured}
 
 
-def _shared_rows():
-    """共享配置池行（user_id IS NULL，客服/管理员维护）。"""
-    return [r for r in list_llm(settings.ENTERPRISE_ID) if r["user_id"] is None]
+def _shared_rows(ent: str):
+    """共享配置池行（user_id IS NULL，客服/管理员维护）—— **必须显式传企业**。"""
+    return [r for r in list_llm(ent) if r["user_id"] is None]
 
 
-def _shared_row(cid: int):
-    """仅允许操作共享配置行；历史私有行已废弃、不可操作。返回目标行。"""
-    row = get_llm(cid)
+def _shared_row(cid: int, ent: str):
+    """仅允许操作**本企业**的共享配置行；跨企业一律按「不存在」处理（不泄露存在性）。
+
+    隔离修复（2026-09-22）：原实现只按 id 查询、无企业校验 → 企业 B 可通过 id
+    读写企业 A 的模型配置（含 API Key 覆盖），属跨企业越权。
+    """
+    row = get_llm(cid, ent)
     if row is None:
         raise AppError(1006, "模型配置不存在")
     if row["user_id"] is not None:
@@ -72,67 +78,72 @@ def _need_key(row) -> str:
 
 # ---------------- LLM 共享配置（客服端维护，全员共用） ----------------
 @router.get("/llm/options", response_model=None)
-def llm_options(_: dict = _LOGIN):
+def llm_options(user: dict = _LOGIN):
     """对话页模型信息：返回共享池精简字段（customer 只读展示生效模型，不提供切换）。"""
-    rows = _shared_rows()
+    rows = _shared_rows(current_ent(user))
     return ok([{"id": r["id"], "name": r["name"], "model_name": r["model_name"],
                 "is_active": bool(r["is_active"])} for r in rows])
 
 
 @router.get("/llm", response_model=None)
-def list_llm_profiles(_: dict = _OP):
+def list_llm_profiles(user: dict = _OP):
     """共享配置列表（客服/管理员维护视角）：不含任何私有配置。"""
-    rows = _shared_rows()
-    act = active_llm(settings.ENTERPRISE_ID)
+    ent = current_ent(user)
+    rows = _shared_rows(ent)
+    act = active_llm(ent)
     return ok({"items": [_pub(r) for r in rows], "active_id": act["id"] if act else None})
 
 
 @router.post("/llm", response_model=None)
 def create_profile(body: LLMProfileIn, user: dict = _OP):
     """新增共享模型（客服/管理员维护，供客服与终端用户共用）；共享池首个自动激活。"""
+    ent = current_ent(user)
     key_enc = encrypt_secret(body.api_key) if body.api_key else ""
-    pid = create_llm(settings.ENTERPRISE_ID, body.name, body.api_base, key_enc,
+    pid = create_llm(ent, body.name, body.api_base, key_enc,
                      body.model_name, body.temperature, user["username"], user_id=None)
-    audit(get_conn(), settings.ENTERPRISE_ID, user["username"], "config_llm", str(pid), "create")
-    return ok(_pub(get_llm(pid)))
+    audit(get_conn(), ent, user["username"], "config_llm", str(pid), "create")
+    return ok(_pub(get_llm(pid, ent)))
 
 
 @router.put("/llm/{cid}", response_model=None)
 def update_profile(cid: int, body: LLMProfileIn, user: dict = _OP):
-    row = _shared_row(cid)
+    ent = current_ent(user)
+    row = _shared_row(cid, ent)
     fields = {"name": body.name or row["name"], "api_base": body.api_base,
               "model_name": body.model_name, "temperature": body.temperature}
     if body.clear_key:                            # 显式清空（忽略 api_key）
         fields["api_key_enc"] = ""
     elif body.api_key:                            # 传了新 Key 才覆盖，留空=保留
         fields["api_key_enc"] = encrypt_secret(body.api_key)
-    update_llm(cid, settings.ENTERPRISE_ID, fields, user["username"])
-    audit(get_conn(), settings.ENTERPRISE_ID, user["username"], "config_llm", str(cid), "update",
+    update_llm(cid, ent, fields, user["username"])
+    audit(get_conn(), ent, user["username"], "config_llm", str(cid), "update",
           before=str({k: row[k] for k in ("name", "api_base", "model_name", "temperature") if k in row.keys()}),
           after=str({k: fields.get(k) for k in fields}))
-    return ok(_pub(get_llm(cid)))
+    return ok(_pub(get_llm(cid, ent)))
 
 
 @router.delete("/llm/{cid}", response_model=None)
 def delete_profile(cid: int, user: dict = _OP):
-    _shared_row(cid)
-    if not delete_llm(cid):
+    ent = current_ent(user)
+    _shared_row(cid, ent)
+    if not delete_llm(cid, ent):
         raise AppError(1006, "模型配置不存在")
-    audit(get_conn(), settings.ENTERPRISE_ID, user["username"], "config_llm", str(cid), "delete")
+    audit(get_conn(), ent, user["username"], "config_llm", str(cid), "delete")
     return ok(message="已删除")
 
 
 @router.post("/llm/{cid}/activate", response_model=None)
 def activate_profile(cid: int, user: dict = _OP):
     """激活共享模型（共享池内唯一生效，客服与终端用户随之使用）。"""
-    _shared_row(cid)
-    set_active_llm(cid, settings.ENTERPRISE_ID, actor=user["username"], user_id=None)
+    ent = current_ent(user)
+    _shared_row(cid, ent)
+    set_active_llm(cid, ent, actor=user["username"], user_id=None)
     return ok({"active_id": cid})
 
 
 @router.post("/llm/{cid}/test", response_model=None)
 def test_profile(cid: int, user: dict = _OP):
-    row = _shared_row(cid)
+    row = _shared_row(cid, current_ent(user))
     key = _need_key(row)
     ok_flag, latency, code, msg = test_connection(
         row["api_base"] or "", key, row["model_name"] or "gpt-3.5-turbo")
@@ -144,7 +155,7 @@ def test_profile(cid: int, user: dict = _OP):
 @router.post("/llm/test", response_model=None)
 def test_active_llm(user: dict = _OP):
     """测试当前生效的共享模型。"""
-    row = active_llm(settings.ENTERPRISE_ID)
+    row = active_llm(current_ent(user))
     if row is None:
         raise AppError(3003, "尚未配置任何模型")
     key = _need_key(row)
@@ -156,11 +167,14 @@ def test_active_llm(user: dict = _OP):
 
 
 # ---------------- 检索 / 分块（保持每企业单行）----------------
+# 隔离修复（2026-09-22）：原实现用 settings.ENTERPRISE_ID 读写 → 企业 B 的管理员
+# 会读到/覆盖企业 A 的检索配置。现统一改为 current_ent(user)。
 @router.get("/retrieval", response_model=None)
-def get_retrieval(_: dict = _ADMIN):
+def get_retrieval(user: dict = _ADMIN):
+    ent = current_ent(user)
     conn = get_conn()
     row = conn.execute("SELECT * FROM config_retrieval WHERE enterprise_id=?",
-                       (settings.ENTERPRISE_ID,)).fetchone()
+                       (ent,)).fetchone()
     conn.close()
     return ok(RetrievalConfigOut(
         chunk_size=row["chunk_size"], chunk_overlap=row["chunk_overlap"],
@@ -172,19 +186,48 @@ def get_retrieval(_: dict = _ADMIN):
 
 @router.put("/retrieval", response_model=None)
 def put_retrieval(body: RetrievalConfigIn, user: dict = _ADMIN):
+    ent = current_ent(user)
     conn = get_conn()
     try:
         old = conn.execute("SELECT * FROM config_retrieval WHERE enterprise_id=?",
-                           (settings.ENTERPRISE_ID,)).fetchone()
+                           (ent,)).fetchone()
         fields = body.model_dump()
-        new = upsert_config(conn, "config_retrieval", settings.ENTERPRISE_ID,
-                            fields, user["username"])
-        audit(conn, settings.ENTERPRISE_ID, user["username"], "config_retrieval", "1", "update",
+        new = upsert_config(conn, "config_retrieval", ent, fields, user["username"])
+        audit(conn, ent, user["username"], "config_retrieval", "1", "update",
               before=str({k: old[k] for k in fields}),
               after=str({k: new[k] for k in fields}))
     finally:
         conn.close()
     return ok(RetrievalConfigOut(**fields).model_dump())
+
+
+# ---------------- 客服与转人工（拒答兜底文案 + 热线，后台可配）----------------
+# 读：任意登录用户（终端用户对话页需渲染拒答卡文案）；写：仅 admin。
+# 保存后即时生效（chat 侧每次读取，无需重启服务）。
+@router.get("/support", response_model=None)
+def get_support_cfg(user: dict = _LOGIN):
+    """转人工与拒答文案配置。返回后台原始值 + 生效值两份（见 SupportConfigOut）。"""
+    return ok(SupportConfigOut(**get_support(current_ent(user))).model_dump())
+
+
+@router.put("/support", response_model=None)
+def put_support_cfg(body: SupportConfigIn, user: dict = _ADMIN):
+    """保存转人工与拒答文案（仅管理员）。即时生效；留空表示使用默认回落。"""
+    ent = current_ent(user)
+    conn = get_conn()
+    try:
+        old = get_support(ent)
+        fields = {"support_hotline": body.support_hotline.strip(),
+                  "reject_title": body.reject_title.strip(),
+                  "reject_hint": body.reject_hint.strip(),
+                  "show_human": 1 if body.show_human else 0}
+        upsert_config(conn, "config_support", ent, fields, user["username"])
+        audit(conn, ent, user["username"], "config_support", "1", "update",
+              before=str({k: old.get(k) for k in fields}),
+              after=str(fields))
+    finally:
+        conn.close()
+    return ok(SupportConfigOut(**get_support(ent)).model_dump(), message="已保存并即时生效")
 
 
 # ---------------- 敏感词库（企业自定义词表，基线词库为只读文件）----------------

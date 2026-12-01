@@ -7,10 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field
 
 # ---------------- 鉴权 ----------------
 class RegisterIn(BaseModel):
+    """公开注册入参：不接受角色与企业名，防止调用方自带 role 提权。"""
     username: str
     password: str
-    enterprise_name: str = ""
-    role: str = "customer"
 
 
 class LoginIn(BaseModel):
@@ -60,6 +59,27 @@ class RetrievalConfigIn(BaseModel):
 
 class RetrievalConfigOut(RetrievalConfigIn):
     chunk_params_next_build: bool = True   # 分块参数下次建库生效的提示标记
+
+
+# ---------------- 客服与转人工（拒答兜底文案 + 热线，后台可配） ----------------
+class SupportConfigIn(BaseModel):
+    """写入用：空字符串 = 使用默认回落（热线回落环境变量 SUPPORT_HOTLINE）。"""
+    support_hotline: str = Field("", max_length=64)
+    reject_title: str = Field("", max_length=60)
+    reject_hint: str = Field("", max_length=200)
+    show_human: bool = True                 # 拒答卡是否展示「转人工客服」入口
+
+
+class SupportConfigOut(BaseModel):
+    """读取用：表单字段给【原始值】（避免把兜底值写回库），生效值另给一份供直接渲染。"""
+    support_hotline: str = ""               # 后台原始值（空 = 未配置）
+    reject_title: str = ""                  # 后台原始值（空 = 用默认文案）
+    reject_hint: str = ""                   # 后台原始值（空 = 用默认文案）
+    show_human: bool = True
+    effective_hotline: str = ""              # 实际展示的热线
+    hotline_from_env: bool = False           # True = 热线来自环境变量而非后台配置
+    effective_reject_title: str = ""         # 实际展示的拒答标题（已回落默认）
+    effective_reject_hint: str = ""          # 实际展示的拒答提示语（已回落默认）
 
 
 # ---------------- 对话 ----------------

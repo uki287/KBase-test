@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from ...config import settings
-from ...core.deps import require_role
+from ...core.deps import current_ent, require_role
 from ...core import rag_service
 from ...db import fetch_one, get_conn
 from ...response import AppError, ok
@@ -36,14 +36,15 @@ class HitTestIn(BaseModel):
     top_k: Optional[int] = None
 
 
-def _doc_params_map():
-    """doc 名（含/去扩展名）→ 文件级 params 摘要。"""
+def _doc_params_map(ent: str):
+    """doc 名（含/去扩展名）→ 文件级 params 摘要（仅当前企业）。"""
     from scripts.parser.store import SQLiteStore
-    store = SQLiteStore(settings.KB_DB_PATH)
+    store = SQLiteStore(settings.KB_DB_PATH, ent)
     try:
         rows = store.conn.execute(
             "SELECT file_name, params FROM document "
-            "WHERE params IS NOT NULL AND params != ''").fetchall()
+            "WHERE enterprise_id=? AND params IS NOT NULL AND params != ''",
+            (ent,)).fetchall()
     finally:
         store.close()
     m = {}
@@ -57,15 +58,16 @@ def _doc_params_map():
 
 
 @router.post("/hit-test", response_model=None)
-def hit_test(body: HitTestIn, _: dict = Depends(_READONLY)):
+def hit_test(body: HitTestIn, user: dict = Depends(_READONLY)):
     if not body.query or not body.query.strip():
         raise AppError(1000, "请输入要测试的问题")
-    k = body.top_k if body.top_k and body.top_k > 0 else rag_service.top_k()
-    r, refused, reason = rag_service.retrieve(body.query.strip(), k)
+    ent = current_ent(user)
+    k = body.top_k if body.top_k and body.top_k > 0 else rag_service.top_k(ent)
+    r, refused, reason = rag_service.retrieve(body.query.strip(), k, ent)
     cfg = fetch_one(get_conn(), "SELECT top_k,similarity_threshold,enable_hybrid,"
                     "enable_rerank,rerank_top_k FROM config_retrieval WHERE enterprise_id=?",
-                    (settings.ENTERPRISE_ID,))
-    docp = _doc_params_map()
+                    (ent,))
+    docp = _doc_params_map(ent)
 
     seen = set()
     doc_files = []

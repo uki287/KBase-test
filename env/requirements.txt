@@ -21,6 +21,7 @@ python-jose[cryptography]==3.3.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
 jieba==0.42.1
+pytest>=8.0  # 开发依赖：单元测试（运行时不需要）
 --index-url https://download.pytorch.org/whl/cu126
 torch==2.13.0+cu126
 torchvision==0.28.0+cu126

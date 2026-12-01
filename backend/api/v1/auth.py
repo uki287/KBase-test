@@ -27,9 +27,10 @@ def register(body: RegisterIn):
     try:
         if fetch_one(conn, "SELECT 1 FROM user WHERE username=?", (body.username,)):
             raise AppError(1000, "用户名已存在")
+        # 公开注册一律降为 customer：不读取请求体角色，防止匿名调用方自带 role 提权
         conn.execute(
-            "INSERT INTO user(enterprise_id,username,password_hash,role) VALUES(?,?,?,?)",
-            (settings.ENTERPRISE_ID, body.username, hash_password(body.password), body.role))
+            "INSERT INTO user(enterprise_id,username,password_hash,role) VALUES(?,?,?,'customer')",
+            (settings.ENTERPRISE_ID, body.username, hash_password(body.password)))
         conn.commit()
         row = fetch_one(conn, "SELECT * FROM user WHERE username=?", (body.username,))
     finally:

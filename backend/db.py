@@ -74,6 +74,17 @@ def init_db() -> None:
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_by TEXT
             );
+            CREATE TABLE IF NOT EXISTS config_support (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                enterprise_id TEXT NOT NULL,
+                support_hotline TEXT DEFAULT '',   -- 空 = 回落 settings.SUPPORT_HOTLINE
+                reject_title TEXT DEFAULT '',      -- 空 = 回落内置默认文案
+                reject_hint TEXT DEFAULT '',
+                show_human INTEGER DEFAULT 1,      -- 拒答卡是否展示「转人工客服」入口
+                last_applied_at TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_by TEXT
+            );
             CREATE TABLE IF NOT EXISTS session (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 session_id TEXT UNIQUE NOT NULL,
@@ -173,6 +184,10 @@ def _seed(conn: sqlite3.Connection) -> None:
                         (settings.ENTERPRISE_ID,)).fetchone():
         conn.execute("INSERT INTO config_retrieval(enterprise_id) VALUES(?)",
                      (settings.ENTERPRISE_ID,))
+    if not conn.execute("SELECT 1 FROM config_support WHERE enterprise_id=?",
+                        (settings.ENTERPRISE_ID,)).fetchone():
+        conn.execute("INSERT INTO config_support(enterprise_id) VALUES(?)",
+                     (settings.ENTERPRISE_ID,))
 
 
 def _ensure_active_llm(conn: sqlite3.Connection) -> None:
@@ -224,6 +239,55 @@ def upsert_config(conn: sqlite3.Connection, table: str, enterprise_id: str,
     conn.commit()
     return dict(fetch_one(conn, f"SELECT * FROM {table} WHERE enterprise_id=?",
                           (enterprise_id,)))
+
+
+# ---------------- 客服与转人工配置（每企业一行，单行 upsert）----------------
+# 空值语义：库内为空 → 回落默认（热线回落环境变量 settings.SUPPORT_HOTLINE）。
+SUPPORT_DEFAULTS: Dict = {
+    "support_hotline": "",   # 空 = 回落 settings.SUPPORT_HOTLINE
+    "reject_title": "知识库中未找到可靠依据",
+    "reject_hint": "该问题超出当前知识库覆盖范围，建议补充相关资料，或换一种问法再试。",
+    "show_human": 1,         # 拒答卡是否展示「转人工客服」入口
+}
+
+
+def get_support(ent: str = settings.ENTERPRISE_ID) -> Dict:
+    """取企业「客服与转人工」配置。同时给出【后台原始值】与【生效值】——
+    表单回显用原始值（避免把兜底值写回库），渲染用生效值。供 config / chat 路由共用。
+
+    返回键：
+      support_hotline    后台配置的原始值（可能为空字符串）
+      reject_title/hint  生效文案（空则回落 SUPPORT_DEFAULTS）
+      show_human         0/1
+      effective_hotline  实际展示热线（库值优先，空则回落 settings.SUPPORT_HOTLINE）
+      hotline_from_env   热线是否来自环境变量兜底
+    """
+    conn = get_conn()
+    try:
+        row = fetch_one(conn, "SELECT * FROM config_support WHERE enterprise_id=?", (ent,))
+    finally:
+        conn.close()
+    raw: Dict = {"support_hotline": "", "reject_title": "", "reject_hint": "", "show_human": 1}
+    if row:
+        keys = set(row.keys())
+        for k in raw:
+            if k in keys and row[k] is not None:
+                raw[k] = row[k]
+    db_hotline = str(raw.get("support_hotline") or "").strip()
+    db_title = str(raw.get("reject_title") or "").strip()
+    db_hint = str(raw.get("reject_hint") or "").strip()
+    return {
+        # ---- 原始值：表单回显用（避免把兜底值写回库，破坏"留空=用默认"语义）----
+        "support_hotline": db_hotline,
+        "reject_title": db_title,
+        "reject_hint": db_hint,
+        "show_human": 1 if raw.get("show_human") else 0,
+        # ---- 生效值：页面渲染用 ----
+        "effective_hotline": db_hotline or settings.SUPPORT_HOTLINE,
+        "hotline_from_env": not bool(db_hotline),
+        "effective_reject_title": db_title or SUPPORT_DEFAULTS["reject_title"],
+        "effective_reject_hint": db_hint or SUPPORT_DEFAULTS["reject_hint"],
+    }
 
 
 def audit(conn: sqlite3.Connection, enterprise_id: str, actor: str, table: str,

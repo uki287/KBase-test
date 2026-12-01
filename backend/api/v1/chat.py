@@ -21,7 +21,7 @@ from ...core.deps import current_ent, get_current_user
 from ...core.llm_service import collect_chat, stream_chat
 from ...core.rag_service import doc_prompts, retrieve, top_k
 from ...core.security import decrypt_secret
-from ...db import active_llm, fetch_one, get_conn, log_sensitive_hit
+from ...db import active_llm, fetch_one, get_conn, get_support, log_sensitive_hit
 from ...response import AppError, ok
 from ...schemas import ChatMessageIn, SessionCreate
 
@@ -251,6 +251,8 @@ async def chat_message(sid: str, body: ChatMessageIn, user: dict = Depends(get_c
         yield _sse("citations", {"citations": citations})
         if refused:
             mid = f"m-{uuid.uuid4().hex[:10]}"
+            # 转人工入口开关：后台「客服与转人工」配置控制（关闭后前端拒答卡不出现该入口）
+            suggest_human = bool(get_support(ent)["show_human"])
             conn = get_conn()
             conn.execute("INSERT INTO message(message_id,session_id,role,content,is_ai,is_refused,"
                          "refused_reason,retrieved_chunk_ids) VALUES(?,?,?,?,1,1,?,?)",
@@ -259,7 +261,7 @@ async def chat_message(sid: str, body: ChatMessageIn, user: dict = Depends(get_c
             conn.commit()
             conn.close()
             yield _sse("done", {"message_id": mid, "is_refused": True, "reason": reason,
-                                "suggest_human": True, "used_rounds": 0,
+                                "suggest_human": suggest_human, "used_rounds": 0,
                                 "latency_ms": int((time.time() - t0) * 1000),
                                 "retrieved": retrieved_ids, "ai_label": True})
             return
@@ -272,7 +274,7 @@ async def chat_message(sid: str, body: ChatMessageIn, user: dict = Depends(get_c
                 # RAG：把命中引用作为上下文注入用户消息（核心修复 — 否则 LLM 没有引用就只能瞎答）
                 context = build_context(r["hits"])
                 # 文件级提示词：命中文档配置的附加指引（限量限长，防止多文件冲突）
-                extra = doc_prompts([h.doc_name for h in r["hits"]])
+                extra = doc_prompts([h.doc_name for h in r["hits"]], enterprise_id=ent)
                 sys_content = build_system_prompt(extra)
                 messages = [{"role": "system", "content": sys_content}] + hist + [
                     {"role": "user",
@@ -332,11 +334,19 @@ def feedback(body: dict, user: dict = Depends(get_current_user)):
     rating = body.get("rating")
     if not mid or rating not in (1, -1):
         raise AppError(1000, "参数错误")
+    ent = current_ent(user)
     conn = get_conn()
-    conn.execute("INSERT INTO feedback(message_id,user_id,rating) VALUES(?,?,?)",
-                 (mid, int(user["sub"]), rating))
-    conn.commit()
-    conn.close()
+    try:
+        # 归属校验：message 必须属于当前企业的会话；查不到静默成功，不泄露消息是否存在
+        own = conn.execute(
+            "SELECT 1 FROM message m JOIN session s ON s.session_id=m.session_id "
+            "WHERE m.message_id=? AND s.enterprise_id=?", (mid, ent)).fetchone()
+        if own:
+            conn.execute("INSERT INTO feedback(message_id,user_id,rating) VALUES(?,?,?)",
+                         (mid, int(user["sub"]), rating))
+            conn.commit()
+    finally:
+        conn.close()
     return ok(message="已记录")
 
 
@@ -345,13 +355,16 @@ def feedback(body: dict, user: dict = Depends(get_current_user)):
 @router.get("/citations/{chunk_id}", response_model=None)
 def citation_detail(chunk_id: int, user: dict = Depends(get_current_user)):
     """引用详情：完整知识块内容 + 溯源信息（对话页点开引用查看原文）。"""
+    ent = current_ent(user)
     from scripts.parser.store import SQLiteStore
-    store = SQLiteStore(settings.KB_DB_PATH)
+    store = SQLiteStore(settings.KB_DB_PATH, ent)
     try:
+        # 必须带企业条件，否则可按 chunk_id 越权读他企业原文
         row = store.conn.execute(
             "SELECT id,doc_name,section_path,content,char_start,char_end,"
-            "COALESCE(level,'clause'),COALESCE(clause_no,'') FROM chunk WHERE id=?",
-            (chunk_id,)).fetchone()
+            "COALESCE(level,'clause'),COALESCE(clause_no,'') FROM chunk "
+            "WHERE id=? AND enterprise_id=?",
+            (chunk_id, ent)).fetchone()
     finally:
         store.close()
     if row is None:
@@ -380,9 +393,9 @@ def hot_questions(limit: int = 6, user: dict = Depends(get_current_user)):
 
 
 @router.get("/hotline", response_model=None)
-def hotline(_: dict = Depends(get_current_user)):
-    """客服热线（转人工时展示/复制；由 settings.SUPPORT_HOTLINE 配置）。"""
-    return ok({"hotline": settings.SUPPORT_HOTLINE})
+def hotline(user: dict = Depends(get_current_user)):
+    """客服热线（转人工时展示/复制）。取值顺序：后台配置 → 环境变量 SUPPORT_HOTLINE。"""
+    return ok({"hotline": get_support(current_ent(user))["effective_hotline"]})
 
 
 @router.post("/rewrite", response_model=None)

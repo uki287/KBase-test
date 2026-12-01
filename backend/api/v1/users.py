@@ -7,8 +7,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 
-from ...config import settings
-from ...core.deps import require_role
+from ...core.deps import current_ent, require_role
 from ...core.security import hash_password
 from ...db import fetch_one, get_conn
 from ...response import AppError, ok
@@ -24,13 +23,13 @@ def _pub(row) -> dict:
             "status": row["status"], "created_at": row["created_at"]}
 
 
-def _active_admin_count(conn) -> int:
-    return conn.execute("SELECT COUNT(*) FROM user WHERE role='admin' AND status='active'"
-                        ).fetchone()[0]
+def _active_admin_count(conn, ent: str) -> int:
+    return conn.execute("SELECT COUNT(*) FROM user WHERE enterprise_id=? "
+                        "AND role='admin' AND status='active'", (ent,)).fetchone()[0]
 
 
-def _find(conn, uid: int):
-    row = fetch_one(conn, "SELECT * FROM user WHERE id=?", (uid,))
+def _find(conn, uid: int, ent: str):
+    row = fetch_one(conn, "SELECT * FROM user WHERE id=? AND enterprise_id=?", (uid, ent))
     if row is None:
         raise AppError(1006, "用户不存在")
     return row
@@ -44,8 +43,8 @@ def roles(_: dict = Depends(require_role("admin"))):
 @router.get("", response_model=None)
 def list_users(keyword: str = "", role: str = "", status: str = "",
                page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
-               _: dict = Depends(require_role("admin"))):
-    cond, params = ["enterprise_id=?"], [settings.ENTERPRISE_ID]
+               user: dict = Depends(require_role("admin"))):
+    cond, params = ["enterprise_id=?"], [current_ent(user)]
     if keyword:
         cond.append("username LIKE ?")
         params.append(f"%{keyword}%")
@@ -66,17 +65,17 @@ def list_users(keyword: str = "", role: str = "", status: str = "",
 
 
 @router.post("", response_model=None)
-def create_user(body: UserCreateIn, _: dict = Depends(require_role("admin"))):
+def create_user(body: UserCreateIn, user: dict = Depends(require_role("admin"))):
     if body.role not in ROLES:
         raise AppError(1000, f"非法角色: {body.role}")
+    ent = current_ent(user)
     conn = get_conn()
     try:
         if fetch_one(conn, "SELECT 1 FROM user WHERE username=?", (body.username,)):
             raise AppError(1000, "用户名已存在")
         conn.execute("INSERT INTO user(enterprise_id,username,password_hash,role) "
                      "VALUES(?,?,?,?)",
-                     (settings.ENTERPRISE_ID, body.username,
-                      hash_password(body.password), body.role))
+                     (ent, body.username, hash_password(body.password), body.role))
         conn.commit()
         row = fetch_one(conn, "SELECT id,username,role,status,created_at FROM user "
                               "WHERE username=?", (body.username,))
@@ -91,14 +90,15 @@ def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(require_role(
         raise AppError(1000, f"非法角色: {body.role}")
     if body.status is not None and body.status not in VALID_STATUS:
         raise AppError(1000, f"非法状态: {body.status}")
+    ent = current_ent(user)
     conn = get_conn()
     try:
-        row = _find(conn, uid)
+        row = _find(conn, uid, ent)
         if row["username"] == user["username"]:
             raise AppError(1002, "不能修改自己的角色或状态")
         demote = (body.role is not None and row["role"] == "admin" and body.role != "admin") or \
                  (body.status == "disabled" and row["role"] == "admin")
-        if demote and _active_admin_count(conn) <= 1:
+        if demote and _active_admin_count(conn, ent) <= 1:
             raise AppError(1002, "至少保留一名启用中的企业管理员")
         sets, params = [], []
         for col, val in (("role", body.role), ("status", body.status)):
@@ -106,10 +106,11 @@ def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(require_role(
                 sets.append(f"{col}=?")
                 params.append(val)
         if sets:
-            conn.execute(f"UPDATE user SET {','.join(sets)} WHERE id=?", params + [uid])
+            conn.execute(f"UPDATE user SET {','.join(sets)} WHERE id=? AND enterprise_id=?",
+                         params + [uid, ent])
             conn.commit()
-            row = fetch_one(conn, "SELECT id,username,role,status,created_at FROM user WHERE id=?",
-                            (uid,))
+            row = fetch_one(conn, "SELECT id,username,role,status,created_at FROM user "
+                                  "WHERE id=? AND enterprise_id=?", (uid, ent))
     finally:
         conn.close()
     return ok(_pub(row))
@@ -117,14 +118,15 @@ def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(require_role(
 
 @router.delete("/{uid}", response_model=None)
 def delete_user(uid: int, user: dict = Depends(require_role("admin"))):
+    ent = current_ent(user)
     conn = get_conn()
     try:
-        row = _find(conn, uid)
+        row = _find(conn, uid, ent)
         if row["username"] == user["username"]:
             raise AppError(1002, "不能删除自己的账号")
-        if row["role"] == "admin" and _active_admin_count(conn) <= 1:
+        if row["role"] == "admin" and _active_admin_count(conn, ent) <= 1:
             raise AppError(1002, "至少保留一名启用中的企业管理员")
-        conn.execute("DELETE FROM user WHERE id=?", (uid,))
+        conn.execute("DELETE FROM user WHERE id=? AND enterprise_id=?", (uid, ent))
         conn.commit()
     finally:
         conn.close()
