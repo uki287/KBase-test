@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .core.constants import (DEFAULT_REJECT_RERANK_THRESHOLD,
+                             DEFAULT_SIMILARITY_THRESHOLD)
+
 
 # ---------------- 鉴权 ----------------
 class RegisterIn(BaseModel):
@@ -51,7 +54,8 @@ class RetrievalConfigIn(BaseModel):
     chunk_overlap: int = 64
     parent_chunk_size: int = 1536
     top_k: int = 5
-    similarity_threshold: float = 0.35
+    similarity_threshold: float = DEFAULT_SIMILARITY_THRESHOLD
+    reject_rerank_threshold: float = DEFAULT_REJECT_RERANK_THRESHOLD
     enable_hybrid: bool = True
     enable_rerank: bool = True
     rerank_top_k: int = 20

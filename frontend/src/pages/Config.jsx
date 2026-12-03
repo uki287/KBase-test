@@ -11,10 +11,12 @@ export default function Config() {
         <div className={'tab' + (tab === 'llm' ? ' active' : '')} onClick={() => setTab('llm')}>模型配置（共享）</div>
         {isAdmin && <div className={'tab' + (tab === 'retrieval' ? ' active' : '')} onClick={() => setTab('retrieval')}>分块与检索参数</div>}
         <div className={'tab' + (tab === 'sensitive' ? ' active' : '')} onClick={() => setTab('sensitive')}>敏感词库</div>
+        <div className={'tab' + (tab === 'support' ? ' active' : '')} onClick={() => setTab('support')}>客服与转人工</div>
       </div>
       {tab === 'llm' && <LlmMulti />}
       {tab === 'retrieval' && isAdmin && <RetrievalForm />}
       {tab === 'sensitive' && <SensitiveWords />}
+      {tab === 'support' && <SupportForm />}
     </div>
   )
 }
@@ -234,35 +236,56 @@ function LlmMulti() {
 /* ================= 分块与检索参数（保持单行 upsert） ================= */
 function RetrievalForm() {
   const [f, setF] = useState(null)
-  const load = async () => { setF(await api.get('/config/retrieval')) }
+  const [saved, setSaved] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const load = async () => { setF(await api.get('/config/retrieval')); setDirty(false) }
   useEffect(() => { load().catch(() => {}) }, [])
-  const num = (k) => (e) => setF({ ...f, [k]: Number(e.target.value) })
-  const boo = (k) => (e) => setF({ ...f, [k]: e.target.checked })
-  const save = async () => { try { await api.put('/config/retrieval', f); alert('已保存（检索参数即时生效；分块参数下次建库生效）') } catch (e) { alert(e.message) } }
   if (!f) return null
+  const mark = () => { setSaved(false); setDirty(true) }
+  const num = (k) => (e) => { setF({ ...f, [k]: Number(e.target.value) }); mark() }
+  const boo = (k) => (e) => { setF({ ...f, [k]: e.target.checked }); mark() }
+  const save = async () => {
+    try {
+      await api.put('/config/retrieval', f)
+      setSaved(true)
+      await load()
+    } catch (e) { alert(e.message) }
+  }
   const numField = (label, k, hint) => (
     <div className="field"><label>{label}</label>
       <input className="input" type="number" value={f[k]} onChange={num(k)} />
       {hint && <div className="hint">{hint}</div>}
     </div>)
   return (
-    <div className="grid2">
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>分块参数<span className="badge warn" style={{ marginLeft: 8 }}>下次建库生效</span></h3>
-        {numField('子块大小 chunk_size', 'chunk_size', '检索最小单元，默认 512 字符')}
-        {numField('子块重叠 chunk_overlap', 'chunk_overlap')}
-        {numField('父块大小 parent_chunk_size', 'parent_chunk_size', '作为 LLM 上下文回带，默认 1536')}
-      </div>
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>检索参数<span className="badge ok" style={{ marginLeft: 8 }}>即时生效</span></h3>
-        <div className="row">
-          <div style={{ width: '48%' }}>{numField('Top-K 返回条数', 'top_k')}</div>
-          <div style={{ width: '48%' }}>{numField('相似度阈值（拒答）', 'similarity_threshold')}</div>
+    <div>
+      <div className="grid2">
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>分块参数<span className="badge warn" style={{ marginLeft: 8 }}>下次建库生效</span></h3>
+          {numField('子块大小 chunk_size', 'chunk_size', '检索最小单元，默认 512 字符')}
+          {numField('子块重叠 chunk_overlap', 'chunk_overlap')}
+          {numField('父块大小 parent_chunk_size', 'parent_chunk_size', '作为 LLM 上下文回带，默认 1536')}
         </div>
-        <label className="check"><input type="checkbox" checked={f.enable_hybrid} onChange={boo('enable_hybrid')} /> 启用混合检索（向量 + BM25 词法）</label>
-        <label className="check" style={{ marginTop: 8 }}><input type="checkbox" checked={f.enable_rerank} onChange={boo('enable_rerank')} /> 启用 BGE reranker 精排</label>
-        <div style={{ marginTop: 14 }}>{numField('rerank Top-K', 'rerank_top_k')}</div>
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>检索参数<span className="badge ok" style={{ marginLeft: 8 }}>即时生效</span></h3>
+          <div className="row">
+            <div style={{ width: '48%' }}>{numField('Top-K 返回条数', 'top_k')}</div>
+            <div style={{ width: '48%' }}>{numField('相似度阈值（拒答）', 'similarity_threshold')}</div>
+          </div>
+          <div className="row" style={{ marginTop: 12 }}>
+            <div style={{ width: '48%' }}>{numField('精排拒答阈值', 'reject_rerank_threshold', '向量弱「且」精排弱才拒答，默认 0.505')}</div>
+          </div>
+          <label className="check"><input type="checkbox" checked={f.enable_hybrid} onChange={boo('enable_hybrid')} /> 启用混合检索（向量 + BM25 词法）</label>
+          <label className="check" style={{ marginTop: 8 }}><input type="checkbox" checked={f.enable_rerank} onChange={boo('enable_rerank')} /> 启用 BGE reranker 精排</label>
+          <div style={{ marginTop: 14 }}>{numField('rerank Top-K', 'rerank_top_k')}</div>
+        </div>
+      </div>
+
+      {/* 保存按钮统一放在两张卡片下方：与「客服与转人工」Tab 保持一致 */}
+      <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
         <button className="btn primary" onClick={save}>保存</button>
+        {dirty
+          ? <span className="hint" style={{ margin: 0 }}>有未保存的修改，点「保存」后生效</span>
+          : (saved ? <span className="hint" style={{ margin: 0 }}>已保存：检索参数即时生效，分块参数下次建库生效</span> : null)}
       </div>
     </div>
   )
@@ -378,6 +401,91 @@ function SensitiveWords() {
           还没有自定义敏感词。命中的提问会被拦截、回答中的敏感词会被脱敏（逐字替换为 *）。点击右上「＋ 新增敏感词」开始
         </div>
       )}
+    </div>
+  )
+}
+
+/* ================= 客服与转人工（后台可配：拒答兜底文案 + 热线 + 入口开关） =================
+   取值说明：表单回显用后台原始值（support_hotline 可能为空）；生效值由后端 effective_hotline
+   给出（留空时回落环境变量 SUPPORT_HOTLINE）。保存后即时生效，无需重启服务。 */
+function SupportForm() {
+  const isAdmin = auth.role === 'admin'
+  const [f, setF] = useState(null)
+  const [saved, setSaved] = useState(false)
+  const [dirty, setDirty] = useState(false)
+  const load = async () => { setF(await api.get('/config/support')); setDirty(false) }
+  useEffect(() => { load().catch(() => {}) }, [])
+  if (!f) return null
+  const mark = () => { setSaved(false); setDirty(true) }
+  const txt = (k) => (e) => { setF({ ...f, [k]: e.target.value }); mark() }
+  const boo = (k) => (e) => { setF({ ...f, [k]: e.target.checked }); mark() }
+  const save = async () => {
+    try {
+      await api.put('/config/support', {
+        support_hotline: f.support_hotline || '',
+        reject_title: f.reject_title || '',
+        reject_hint: f.reject_hint || '',
+        show_human: !!f.show_human,
+      })
+      setSaved(true)
+      await load()
+    } catch (e) { alert(e.message) }
+  }
+  const ro = !isAdmin
+  return (
+    <div>
+      <div className="grid2">
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>拒答兜底文案<span className="badge ok" style={{ marginLeft: 8 }}>即时生效</span></h3>
+          <div className="field">
+            <label>拒答卡标题</label>
+            <input className="input" value={f.reject_title || ''} onChange={txt('reject_title')}
+                   disabled={ro} placeholder="留空使用默认：知识库中未找到可靠依据" />
+          </div>
+          <div className="field">
+            <label>拒答提示语</label>
+            <input className="input" value={f.reject_hint || ''} onChange={txt('reject_hint')}
+                   disabled={ro} placeholder="留空使用默认：该问题超出当前知识库覆盖范围，建议补充相关资料，或换一种问法再试。" />
+            <div className="hint">留空 = 使用系统默认文案（不会把默认文案写进配置）</div>
+          </div>
+          <label className="check">
+            <input type="checkbox" checked={!!f.show_human} onChange={boo('show_human')} disabled={ro} />
+            拒答时展示「转人工客服」入口
+          </label>
+          <div className="hint" style={{ marginTop: 6 }}>
+            关闭后，未命中回答不再出现转人工按钮（含历史记录）；纯内部知识库场景可关闭
+          </div>
+        </div>
+
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>客服热线<span className="badge ok" style={{ marginLeft: 8 }}>即时生效</span></h3>
+          <div className="field">
+            <label>热线号码 / 联系方式</label>
+            <input className="input" value={f.support_hotline || ''} onChange={txt('support_hotline')}
+                   disabled={ro} placeholder="如 400-123-4567 或 客服邮箱" />
+            <div className="hint">
+              {f.hotline_from_env
+                ? <>当前未在后台配置，使用环境变量兜底值：<b>{f.effective_hotline}</b></>
+                : <>当前生效：<b>{f.effective_hotline}</b></>}
+            </div>
+            <div className="hint">留空则回落到 backend/.env 的 SUPPORT_HOTLINE（改环境变量需重启服务）</div>
+          </div>
+        </div>
+      </div>
+
+      {/* 保存按钮统一放在两张卡片下方：避免改了左侧卡片却找不到保存按钮 */}
+      <div style={{ marginTop: 16, display: 'flex', alignItems: 'center', gap: 12 }}>
+        {isAdmin ? (
+          <>
+            <button className="btn primary" onClick={save}>保存</button>
+            {dirty
+              ? <span className="hint" style={{ margin: 0 }}>有未保存的修改，点「保存」后即时生效</span>
+              : (saved ? <span className="hint" style={{ margin: 0 }}>已保存，问答页即时生效</span> : null)}
+          </>
+        ) : (
+          <div className="hint" style={{ margin: 0 }}>仅管理员可修改配置，当前为只读。</div>
+        )}
+      </div>
     </div>
   )
 }

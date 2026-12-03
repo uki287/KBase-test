@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .config import settings
+from .core.constants import (DEFAULT_REJECT_RERANK_THRESHOLD,
+                             DEFAULT_SIMILARITY_THRESHOLD)
 from .core.security import hash_password
 
 _lock = threading.Lock()
@@ -33,7 +35,7 @@ def init_db() -> None:
     with _lock:
         conn = get_conn()
         try:
-            conn.executescript("""
+            conn.executescript(f"""
             CREATE TABLE IF NOT EXISTS enterprise (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 enterprise_id TEXT UNIQUE NOT NULL,
@@ -66,8 +68,9 @@ def init_db() -> None:
                 enterprise_id TEXT NOT NULL,
                 chunk_size INTEGER DEFAULT 512, chunk_overlap INTEGER DEFAULT 64,
                 parent_chunk_size INTEGER DEFAULT 1536,
-                top_k INTEGER DEFAULT 5, similarity_threshold REAL DEFAULT 0.475,
-                reject_rerank_threshold REAL DEFAULT 0.505,
+                top_k INTEGER DEFAULT 5,
+                similarity_threshold REAL DEFAULT {DEFAULT_SIMILARITY_THRESHOLD},
+                reject_rerank_threshold REAL DEFAULT {DEFAULT_REJECT_RERANK_THRESHOLD},
                 enable_hybrid INTEGER DEFAULT 1, enable_rerank INTEGER DEFAULT 1,
                 rerank_top_k INTEGER DEFAULT 20,
                 last_applied_at TIMESTAMP,
@@ -163,7 +166,8 @@ def _ensure_extra_columns(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE message ADD COLUMN model_name TEXT",
                 "ALTER TABLE session ADD COLUMN context_reset_at TIMESTAMP",
                 # 拒答闸门第二判据（2026-09-10 全量 108 条校准：vec<0.475 且 rerank<0.505）
-                "ALTER TABLE config_retrieval ADD COLUMN reject_rerank_threshold REAL DEFAULT 0.505"):
+                f"ALTER TABLE config_retrieval ADD COLUMN reject_rerank_threshold "
+                f"REAL DEFAULT {DEFAULT_REJECT_RERANK_THRESHOLD}"):
         try:
             conn.execute(ddl)
         except Exception:

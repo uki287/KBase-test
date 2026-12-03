@@ -19,6 +19,8 @@ if str(ROOT) not in sys.path:
 from ..config import settings                       # backend.config
 from ..db import fetch_one, get_conn
 from ..response import AppError
+from .constants import (DEFAULT_REJECT_RERANK_THRESHOLD,
+                        DEFAULT_SIMILARITY_THRESHOLD)
 
 _retriever = None
 _embed = None
@@ -140,16 +142,18 @@ def retrieve(query: str, top_k: int = 5, enterprise_id: Optional[str] = None):
     if not retr.chunks:
         raise AppError(3002, "知识库未就绪（空库或未构建完成）")
     cfg = _cfg(enterprise_id)
-    threshold = float(cfg["similarity_threshold"]) if cfg else 0.50
+    threshold = float(cfg["similarity_threshold"]) if cfg else DEFAULT_SIMILARITY_THRESHOLD
     try:
         rerank_threshold = float(cfg["reject_rerank_threshold"])
     except Exception:
-        rerank_threshold = 0.515
+        rerank_threshold = DEFAULT_REJECT_RERANK_THRESHOLD
+    enable_hybrid = bool(cfg["enable_hybrid"]) if cfg else True
     enable_rerank = bool(cfg["enable_rerank"]) if cfg else True
     rerank_top_k = int(cfg["rerank_top_k"]) if cfg else 20
     # 先多召回（3 倍），再按父块去重收敛到 top_k —— 提升信息覆盖度
     # 同时把拒答阈值传入，使检索阶段可「分阶段 rerank」：判定拒答即跳过其余候选推理
     r = retr.retrieve(query, top_k=max(top_k * 3, top_k + 10),
+                      enable_hybrid=enable_hybrid,
                       reject_threshold=threshold,
                       reject_rerank_threshold=rerank_threshold,
                       enable_rerank=enable_rerank, rerank_top_k=rerank_top_k,

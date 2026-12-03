@@ -22,6 +22,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from backend.core.constants import (DEFAULT_SIMILARITY_THRESHOLD,
+                                    FALLBACK_VEC_THRESHOLD)
 from ..parser.store import SQLiteStore
 from .bm25 import BM25, tok
 
@@ -39,8 +41,8 @@ def _summary_like(query: str) -> bool:
     return any(k in query for k in SUMMARY_HINTS)
 
 
-# 无 rerank 分时的保守回退阈值（全量校准：仅向量 <0.35 时误拒答为 0）
-_FALLBACK_VEC_THRESHOLD = 0.35
+# 无 rerank 分时的保守回退阈值（与默认相似度阈值语义不同，单独取自 constants）
+_FALLBACK_VEC_THRESHOLD = FALLBACK_VEC_THRESHOLD
 
 
 @dataclass
@@ -258,7 +260,8 @@ class HybridRetriever:
     # ---------------- 拒答判定 ----------------
     @staticmethod
     def should_reject(top1_vec: Optional[float], lex_top1: Optional[float] = None,
-                      threshold: float = 0.475, lex_threshold: Optional[float] = None,
+                      threshold: float = DEFAULT_SIMILARITY_THRESHOLD,
+                      lex_threshold: Optional[float] = None,
                       rerank_top: Optional[float] = None,
                       rerank_threshold: Optional[float] = None) -> bool:
         """拒答判定（2026-09-10 全量 108 条评测集校准）。

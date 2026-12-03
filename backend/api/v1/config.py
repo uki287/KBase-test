@@ -19,6 +19,7 @@ from ...db import (active_llm, audit, create_llm, delete_llm, get_conn,
                    add_sensitive_word, list_sensitive_words, update_sensitive_word,
                    delete_sensitive_word)
 from ...core import sensitive
+from ...core.constants import DEFAULT_REJECT_RERANK_THRESHOLD
 from ...core.deps import get_current_user, require_role, current_ent
 from ...core.llm_service import test_connection
 from ...core.security import decrypt_secret, encrypt_secret, mask_secret
@@ -180,6 +181,9 @@ def get_retrieval(user: dict = _ADMIN):
         chunk_size=row["chunk_size"], chunk_overlap=row["chunk_overlap"],
         parent_chunk_size=row["parent_chunk_size"], top_k=row["top_k"],
         similarity_threshold=row["similarity_threshold"],
+        reject_rerank_threshold=(
+            row["reject_rerank_threshold"] if row["reject_rerank_threshold"] is not None
+            else DEFAULT_REJECT_RERANK_THRESHOLD),
         enable_hybrid=bool(row["enable_hybrid"]), enable_rerank=bool(row["enable_rerank"]),
         rerank_top_k=row["rerank_top_k"]).model_dump())
 
