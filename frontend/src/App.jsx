@@ -144,6 +144,15 @@ function Shell() {
               </div>
             </>
           )}
+          {/* 收起后的常驻入口：左边缘的「会话」抽屉标签（V6.18）
+              此前收起后只剩标题旁一个极小的 ☰，用户找不到恢复入口 */}
+          {onChat && !asideOpen && (
+            <button type="button" className="aside-tab" onClick={toggleAside}
+              title="展开会话栏（查看历史会话）" aria-label="展开会话栏">
+              <span className="aside-tab-ic" aria-hidden="true">☰</span>
+              <span className="aside-tab-tx">会话</span>
+            </button>
+          )}
           <main className={'app-main' + (onChat ? ' spotlight-main' : '') + (onChat && asideOpen ? ' aside-open' : '')}>
             <Outlet context={{ asideOpen, toggleAside }} />
           </main>

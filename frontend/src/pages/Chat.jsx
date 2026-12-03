@@ -258,8 +258,11 @@ export default function Chat() {
           <div className="head-l">
             <b>智能问答</b>
             {!asideOpen && (
-              <button type="button" className="icon-btn" onClick={toggleAside}
-                title="展开会话栏" aria-label="展开会话栏">☰</button>
+              /* 有文字标签，避免只显示一个「☰」让人找不到会话历史入口 */
+              <button type="button" className="btn sm sess-toggle" onClick={toggleAside}
+                title="展开会话栏（查看历史会话）" aria-label="展开会话栏">
+                <span aria-hidden="true">☰</span> 会话历史
+              </button>
             )}
             {sid && canOps && (
               <a className="opchip" onClick={clearContext}
