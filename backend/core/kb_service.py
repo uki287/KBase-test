@@ -315,6 +315,7 @@ def retry_doc(doc_id: int, enterprise_id: Optional[str] = None) -> dict:
         row = _owned_doc(store, doc_id)
         if row is None:
             raise AppError(2003, "文档不存在")
+        store.delete_doc_chunks(doc_id)      # 旧块作废：否则重试会在原块之上重复入库（块数翻倍）
         store.set_doc_status(doc_id, "pending")
         task_id = create_task(doc_id, "admin", enterprise_id)
         return {"doc_id": doc_id, "path": row[5], "task_id": task_id}

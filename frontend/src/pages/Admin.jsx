@@ -5,7 +5,7 @@ export default function Admin() {
   const isAdmin = auth.role === 'admin'
   const tabs = [
     ['stats', '数据统计'], ['ops', '运营看板'], ['debug', '命中测试'], ['logs', '问答日志'],
-    ...(isAdmin ? [['users', '用户管理']] : []),
+    ...(isAdmin ? [['users', '用户管理'], ['audit', '操作日志']] : []),
   ]
   const [tab, setTab] = useState(tabs[0][0])
   const [debugQ, setDebugQ] = useState('')
@@ -21,7 +21,8 @@ export default function Admin() {
         : tab === 'ops' ? <OpsTab onRepro={(q) => { setDebugQ(q); setTab('debug') }} />
           : tab === 'debug' ? <DebugTab initQ={debugQ} />
             : tab === 'logs' ? <LogsTab />
-              : isAdmin ? <UsersTab /> : <StatsTab />}
+              : tab === 'audit' ? <AuditTab />
+                : isAdmin ? <UsersTab /> : <StatsTab />}
     </div>
   )
 }
@@ -417,6 +418,101 @@ function LogsTab() {
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/* ================= 操作日志（审计；仅管理员可见） =================
+   记录后台操作：谁、何时、对哪个对象、做了什么、变更前后值。
+   与「问答日志」区分——那里记用户提问，这里记**管理动作**（合规要求）。 */
+const AUDIT_OBJ = {
+  document: '文档', chunk: '知识块', config_llm: '模型配置',
+  config_retrieval: '检索参数', config_support: '客服与转人工',
+}
+const AUDIT_ACT = {
+  upload: '上传', create: '新建', update: '修改', delete: '删除',
+  rebuild: '重建', retry: '重试',
+}
+
+function AuditTab() {
+  const SIZE = 20
+  const [f, setF] = useState({ actor: '', table_name: '', action: '', range: '30' })
+  const [opts, setOpts] = useState({ tables: [], actions: [] })
+  const [items, setItems] = useState([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const rangeTo = (r) => {
+    if (!r || r === 'all') return {}
+    const end = new Date().toISOString().slice(0, 10)
+    const st = new Date(Date.now() - Number(r) * 86400000).toISOString().slice(0, 10)
+    return { start: st, end }
+  }
+  const short = (s) => {
+    const t = String(s || '').replace(/[{}']/g, '').replace(/, /g, ' · ').trim()
+    return t.length > 80 ? t.slice(0, 80) + '…' : t
+  }
+  const fmtChange = (b, a) => {
+    if (!b && !a) return '—'
+    if (!b) return '新增：' + short(a)
+    if (!a) return '删除：' + short(b)
+    return short(b) + '  →  ' + short(a)
+  }
+  const load = async (pg) => {
+    const d = await api.get('/logs/audit', { params: { page: pg, size: SIZE, ...rangeTo(f.range), ...f } })
+    setItems(d.items); setTotal(d.total); setPage(pg)
+  }
+  useEffect(() => { load(1).catch(() => {}) }, [])
+  useEffect(() => { api.get('/logs/audit/options').then(setOpts).catch(() => {}) }, [])
+  const sel = (k) => ({ value: f[k], onChange: (e) => setF({ ...f, [k]: e.target.value }) })
+  const maxPage = Math.max(1, Math.ceil(total / SIZE))
+  return (
+    <div>
+      <div className="card">
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <input className="input" style={{ width: 150 }} placeholder="操作人…" value={f.actor}
+            onChange={(e) => setF({ ...f, actor: e.target.value })} />
+          <select className="select" style={{ width: 140 }} {...sel('table_name')}>
+            <option value="">全部对象</option>
+            {opts.tables.map((t) => <option key={t} value={t}>{AUDIT_OBJ[t] || t}</option>)}
+          </select>
+          <select className="select" style={{ width: 120 }} {...sel('action')}>
+            <option value="">全部动作</option>
+            {opts.actions.map((a) => <option key={a} value={a}>{AUDIT_ACT[a] || a}</option>)}
+          </select>
+          <select className="select" style={{ width: 110 }} {...sel('range')}>
+            <option value="7">近 7 天</option><option value="30">近 30 天</option>
+            <option value="90">近 90 天</option><option value="all">全部</option>
+          </select>
+          <button className="btn primary" onClick={() => load(1)}>查询</button>
+        </div>
+        <div className="hint" style={{ marginTop: 6 }}>
+          共 {total} 条操作记录（仅本企业；含变更前后值，用于合规追溯）
+        </div>
+      </div>
+      <div className="card" style={{ padding: 0, marginTop: 8 }}>
+        <table className="table">
+          <thead><tr><th>时间</th><th>操作人</th><th>对象</th><th>动作</th><th>变更</th></tr></thead>
+          <tbody>
+            {items.map((it) => (
+              <tr key={it.id}>
+                <td style={{ whiteSpace: 'nowrap' }}>{it.created_at}</td>
+                <td>{it.actor || '—'}</td>
+                <td>{AUDIT_OBJ[it.table_name] || it.table_name}{it.record_id ? ' #' + it.record_id : ''}</td>
+                <td>{AUDIT_ACT[it.action] || it.action}</td>
+                <td className="hint" style={{ maxWidth: 420 }}>{fmtChange(it.before, it.after)}</td>
+              </tr>
+            ))}
+            {!items.length && <tr><td colSpan={5} className="empty">暂无操作记录</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {total > SIZE && (
+        <div className="row" style={{ marginTop: 10, gap: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
+          <span className="hint">第 {page} / {maxPage} 页</span>
+          <button className="btn sm" disabled={page <= 1} onClick={() => load(page - 1)}>上一页</button>
+          <button className="btn sm" disabled={page >= maxPage} onClick={() => load(page + 1)}>下一页</button>
+        </div>
+      )}
     </div>
   )
 }

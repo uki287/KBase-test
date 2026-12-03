@@ -159,3 +159,75 @@ def qa_export(start: Optional[str] = None, end: Optional[str] = None,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition":
                  'attachment; filename="qa_logs_%s.csv"' % (start or "all")})
+
+
+# ---------------- 操作审计（audit_log，仅管理员）----------------
+# 与「问答日志」区分：问答日志记录用户提问，这里记录**后台操作**（谁改了什么）。
+# 权限对齐角色权限矩阵「操作日志（审计）：管理员 ✓ / 客服 ✗」。
+_ADMIN = require_role("admin")
+
+
+@router.get("/audit/options", response_model=None)
+def audit_options(user: dict = Depends(_ADMIN)):
+    """筛选项候选：本企业审计日志中出现过的对象与动作（供前端下拉）。"""
+    ent = current_ent(user)
+    conn = get_conn()
+    try:
+        tables = [r[0] for r in conn.execute(
+            "SELECT DISTINCT table_name FROM audit_log WHERE enterprise_id=? "
+            "AND table_name IS NOT NULL ORDER BY 1", (ent,))]
+        actions = [r[0] for r in conn.execute(
+            "SELECT DISTINCT action FROM audit_log WHERE enterprise_id=? "
+            "AND action IS NOT NULL ORDER BY 1", (ent,))]
+        actors = [r[0] for r in conn.execute(
+            "SELECT DISTINCT actor FROM audit_log WHERE enterprise_id=? "
+            "AND actor IS NOT NULL ORDER BY 1", (ent,))]
+    finally:
+        conn.close()
+    return ok({"tables": tables, "actions": actions, "actors": actors})
+
+
+@router.get("/audit", response_model=None)
+def audit_logs(actor: str = "", table_name: str = "", action: str = "",
+               start: Optional[str] = None, end: Optional[str] = None,
+               page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+               user: dict = Depends(_ADMIN)):
+    """操作审计日志：谁、何时、对哪个对象、做了什么、变更前后值。
+
+    多租户：**始终限定在当前企业内**（enterprise_id 显式过滤，与问答日志一致）。
+    筛选：操作人（模糊）、对象、动作、时间范围（按本地日期比较）。
+    """
+    ent = current_ent(user)
+    where, params = ["enterprise_id=?"], [ent]
+    if actor:
+        where.append("actor LIKE ?")
+        params.append(f"%{actor}%")
+    if table_name:
+        where.append("table_name=?")
+        params.append(table_name)
+    if action:
+        where.append("action=?")
+        params.append(action)
+    if start:
+        where.append("date(created_at,'localtime')>=?")
+        params.append(start)
+    if end:
+        where.append("date(created_at,'localtime')<=?")
+        params.append(end)
+    cond = " AND ".join(where)
+    conn = get_conn()
+    try:
+        total = conn.execute(f"SELECT COUNT(*) FROM audit_log WHERE {cond}",
+                             params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT id, created_at, actor, table_name, record_id, action, "
+            f"before_val, after_val FROM audit_log WHERE {cond} "
+            f"ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [size, (page - 1) * size]).fetchall()
+    finally:
+        conn.close()
+    items = [{"id": r["id"], "created_at": r["created_at"], "actor": r["actor"],
+              "table_name": r["table_name"], "record_id": r["record_id"],
+              "action": r["action"], "before": r["before_val"], "after": r["after_val"]}
+             for r in rows]
+    return ok({"total": total, "page": page, "size": size, "items": items})

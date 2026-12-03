@@ -14,6 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Uplo
 
 from ...core import kb_service
 from ...core.deps import require_role, current_ent
+from ...db import audit, get_conn
 from ...response import AppError, ok
 from ...schemas import ChunkUpdateIn
 
@@ -54,6 +55,8 @@ def upload(files: List[UploadFile] = File(...),
         docs.append({"doc_id": info["doc_id"], "file_name": name,
                      "status": "pending", "duplicate": False,
                      "task_id": info["task_id"]})
+        audit(get_conn(), ent, user["username"], "document", str(info["doc_id"]),
+              "upload", after=json.dumps({"file_name": name}, ensure_ascii=False))
         first_task = first_task or info["task_id"]
         background.add_task(kb_service.run_ingest, info["doc_id"], info["path"],
                             user["username"], info["task_id"], ent)
@@ -74,7 +77,14 @@ def get_doc(doc_id: int, user: dict = Depends(require_role("admin", "cs"))):
 
 @router.delete("/{doc_id}", response_model=None)
 def delete_doc(doc_id: int, user: dict = Depends(require_role("admin"))):
-    res = kb_service.delete_doc(doc_id, current_ent(user))
+    ent = current_ent(user)
+    try:                                    # 删除后查不到，先留档文件名
+        d = kb_service.get_doc(doc_id, ent) or {}
+        before = json.dumps({"file_name": d.get("file_name", "")}, ensure_ascii=False)
+    except Exception:
+        before = ""
+    res = kb_service.delete_doc(doc_id, ent)
+    audit(get_conn(), ent, user["username"], "document", str(doc_id), "delete", before=before)
     return ok(res, message="文档已删除并重建索引")
 
 
@@ -87,6 +97,8 @@ def save_params(doc_id: int, body: dict,
     info = kb_service.save_doc_params(doc_id, body.get("params"), user["username"], ent)
     background.add_task(kb_service.run_ingest, info["doc_id"], info["path"],
                         user["username"], info["task_id"], ent)
+    audit(get_conn(), ent, user["username"], "document", str(doc_id), "rebuild",
+          after=json.dumps(body.get("params") or {}, ensure_ascii=False))
     return ok({"task_id": info["task_id"], "doc_id": doc_id},
               message="参数已保存，正在按新配置重建该文件…")
 
@@ -106,17 +118,23 @@ def retry_doc(doc_id: int,
     info = kb_service.retry_doc(doc_id, ent)
     background.add_task(kb_service.run_ingest, info["doc_id"], info["path"],
                         user["username"], info["task_id"], ent)
+    audit(get_conn(), ent, user["username"], "document", str(doc_id), "retry")
     return ok({"task_id": info["task_id"], "doc_id": doc_id})
 
 
 @router.put("/chunks/{chunk_id}", response_model=None)
 def edit_chunk(chunk_id: int, body: ChunkUpdateIn,
                user: dict = Depends(require_role("admin"))):
-    res = kb_service.update_chunk(chunk_id, body.content, current_ent(user))
+    ent = current_ent(user)
+    res = kb_service.update_chunk(chunk_id, body.content, ent)
+    audit(get_conn(), ent, user["username"], "chunk", str(chunk_id), "update",
+          after=json.dumps({"content_len": len(body.content)}, ensure_ascii=False))
     return ok(res, message="已更新并重建索引")
 
 
 @router.delete("/chunks/{chunk_id}", response_model=None)
 def remove_chunk(chunk_id: int, user: dict = Depends(require_role("admin"))):
-    res = kb_service.delete_chunk(chunk_id, current_ent(user))
+    ent = current_ent(user)
+    res = kb_service.delete_chunk(chunk_id, ent)
+    audit(get_conn(), ent, user["username"], "chunk", str(chunk_id), "delete")
     return ok(res, message="知识块已删除并重建索引")

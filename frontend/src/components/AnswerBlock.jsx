@@ -1,10 +1,27 @@
 // AnswerBlock —— 一轮问答的展示单元：问题行 → 来源排 → 答案正文 → 操作行 → 接着问
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import SourceRow from './SourceRow.jsx'
 import { api } from '../api.js'
 
 const MASK = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }
 const MODAL = { background: '#fff', borderRadius: 10, padding: '20px 24px', minWidth: 260, maxWidth: '90%', boxShadow: '0 8px 30px rgba(0,0,0,0.2)' }
+
+/* 拒答卡文案兜底（后台未配置时使用；后台「配置中心 → 客服与转人工」可改） */
+const DEFAULT_REJECT_TITLE = '知识库中未找到可靠依据'
+const DEFAULT_REJECT_HINT = '该问题超出当前知识库覆盖范围，建议补充相关资料，或换一种问法再试。'
+
+/* 转人工配置：一页可能挂多个 AnswerBlock，用模块级缓存保证只请求一次 */
+let _supportCache = null
+let _supportPromise = null
+function loadSupport() {
+  if (_supportCache) return Promise.resolve(_supportCache)
+  if (!_supportPromise) {
+    _supportPromise = api.get('/config/support')
+      .then((r) => { _supportCache = r || {}; return _supportCache })
+      .catch(() => { _supportPromise = null; return null })
+  }
+  return _supportPromise
+}
 
 export default function AnswerBlock({
   q, a, canOps, onCopy, onCopyWithSource, onRewrite, rwBusy, onFeedback, suggests, onSend,
@@ -12,22 +29,31 @@ export default function AnswerBlock({
 }) {
   const refused = !!a?.is_refused
   const streaming = !!a?.streaming
-  const showHuman = a?.suggest_human ?? refused
+  // 转人工配置（后台可配）：拒答文案 / 热线 / 入口开关
+  const [support, setSupport] = useState(null)
+  useEffect(() => {
+    if (!refused) return
+    let alive = true
+    loadSupport().then((s) => { if (alive) setSupport(s) })
+    return () => { alive = false }
+  }, [refused])
+  // 转人工入口是否展示，以【后台配置】为准：
+  //  - 实时答完的 done 事件带 suggest_human（后端按当时的配置下发）
+  //  - 历史消息不带该字段 → 用当前配置 show_human（否则关闭开关后，历史拒答卡仍会显示按钮）
+  //  - 配置未加载完（support=null）时先不显示，避免"闪一下就消失"
+  const cfgShowHuman = support ? !!support.show_human : false
+  const showHuman = refused && (a?.suggest_human !== undefined ? !!a.suggest_human : cfgShowHuman)
+  const rejectTitle = (support && (support.effective_reject_title || support.reject_title)) || DEFAULT_REJECT_TITLE
+  const rejectHint = (support && (support.effective_reject_hint || support.reject_hint)) || DEFAULT_REJECT_HINT
+  const hotline = (support && support.effective_hotline) || ''
   const [humanOpen, setHumanOpen] = useState(false)
-  const [hotline, setHotline] = useState('')
   const [humanLoading, setHumanLoading] = useState(false)
   const openHuman = async () => {
     setHumanOpen(true)
-    if (hotline) return
+    if (support) return
     setHumanLoading(true)
-    try {
-      const r = await api.get('/chat/hotline')
-      setHotline((r && r.hotline) || '')
-    } catch {
-      setHotline('')
-    } finally {
-      setHumanLoading(false)
-    }
+    setSupport(await loadSupport())
+    setHumanLoading(false)
   }
 
   return (
@@ -42,8 +68,8 @@ export default function AnswerBlock({
       {/* 答案正文 / 拒答卡 / 未完成终态 */}
       {refused ? (
         <div className="refuse-card">
-          <b>知识库中未找到可靠依据</b>
-          <div className="hint">该问题超出当前知识库覆盖范围，建议补充相关资料，或换一种问法再试。</div>
+          <b>{rejectTitle}</b>
+          <div className="hint">{rejectHint}</div>
           {showHuman && (
             <div className="refuse-ops">
               <button type="button" className="btn sm" onClick={openHuman}>转人工客服</button>
