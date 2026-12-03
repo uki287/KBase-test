@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -24,6 +25,21 @@ from .constants import (DEFAULT_REJECT_RERANK_THRESHOLD,
 
 _retriever = None
 _embed = None
+_index_sig = None          # 构建 _retriever 时的索引文件指纹 (mtime_ns, size)
+_build_lock = threading.Lock()
+
+
+def _index_signature():
+    """索引文件指纹：文件被重建/替换（含脚本侧重建）后指纹变化 → 检索器重建。
+
+    仅 invalidate() 置 None 时，进程外改库（脚本重建索引）或"删除后尚未失效"
+    的短窗口会让旧实例继续服务；比对指纹可消除这类陈旧读。
+    """
+    try:
+        st = os.stat(settings.FAISS_PATH)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 def _cfg(enterprise_id: Optional[str] = None):
@@ -71,34 +87,44 @@ def doc_prompts(names, limit: int = 3, max_chars: int = 300,
 
 
 def get_retriever():
-    global _retriever
-    if _retriever is not None:
+    global _retriever, _index_sig
+    sig = _index_signature()
+    if _retriever is not None and sig == _index_sig:
         return _retriever
-    from scripts.parser.store import SQLiteStore
-    from scripts.rag.retriever import HybridRetriever
+    # 并发下只让一个协程/线程重建，其余等锁后直接复用（避免重复加载模型）
+    with _build_lock:
+        sig = _index_signature()
+        if _retriever is not None and sig == _index_sig:
+            return _retriever
+        from scripts.parser.store import SQLiteStore
+        from scripts.rag.retriever import HybridRetriever
 
-    # 空库（或索引缺失）时直接 3002，避免构造期读空/缺索引崩溃
-    probe = SQLiteStore(settings.KB_DB_PATH)
-    n = probe.conn.execute(
-        "SELECT COUNT(*) FROM chunk WHERE parent_id IS NOT NULL").fetchone()[0]
-    probe.close()
-    if not n:
-        raise AppError(3002, "知识库未就绪（空库或未构建完成）")
+        # 空库（或索引缺失）时直接 3002，避免构造期读空/缺索引崩溃
+        probe = SQLiteStore(settings.KB_DB_PATH)
+        n = probe.conn.execute(
+            "SELECT COUNT(*) FROM chunk WHERE parent_id IS NOT NULL").fetchone()[0]
+        probe.close()
+        if not n:
+            raise AppError(3002, "知识库未就绪（空库或未构建完成）")
 
-    cfg = fetch_one(get_conn(), "SELECT * FROM config_retrieval WHERE enterprise_id=?",
-                    (settings.ENTERPRISE_ID,))
-    enable_rerank = bool(cfg["enable_rerank"]) if cfg else True
-    rerank_top_k = int(cfg["rerank_top_k"]) if cfg else 20
-    _retriever = HybridRetriever(
-        settings.KB_DB_PATH, settings.FAISS_PATH, settings.BGE_MODEL_PATH,
-        enable_rerank=enable_rerank, rerank_path=settings.BGE_RERANK_PATH,
-        rerank_top_k=rerank_top_k,
-    )
-    return _retriever
+        cfg = fetch_one(get_conn(), "SELECT * FROM config_retrieval WHERE enterprise_id=?",
+                        (settings.ENTERPRISE_ID,))
+        enable_rerank = bool(cfg["enable_rerank"]) if cfg else True
+        rerank_top_k = int(cfg["rerank_top_k"]) if cfg else 20
+        _retriever = HybridRetriever(
+            settings.KB_DB_PATH, settings.FAISS_PATH, settings.BGE_MODEL_PATH,
+            enable_rerank=enable_rerank, rerank_path=settings.BGE_RERANK_PATH,
+            rerank_top_k=rerank_top_k,
+        )
+        _index_sig = sig
+        return _retriever
 
 
 def invalidate():
-    """KB 变更（上传/删除/编辑）后使检索器失效，下次请求重建。"""
+    """KB 变更（上传/删除/编辑）后使检索器失效，下次请求重建。
+
+    索引文件指纹同时参与判定：即使漏调本函数，文件被替换后也会自动重建。
+    """
     global _retriever
     _retriever = None
 

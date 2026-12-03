@@ -129,19 +129,56 @@ class SQLiteStore:
         self.conn.commit()
 
     def ready_child_rows(self) -> List[Tuple[int, str]]:
-        """可检索块：条款级 clause + 章节级 section（父块仅作上下文，不参与检索）。"""
+        """可检索块：条款级 clause + 章节级 section（父块仅作上下文，不参与检索）。
+
+        只含本企业。**重建共享 faiss.index 请用 all_ready_child_rows()** ——
+        用本方法取块再全量写盘，会把别企业向量清空（P1-3 修复的破坏点）。
+        """
         return self.conn.execute(
             "SELECT id, content FROM chunk WHERE enterprise_id=? AND status='ready' "
             "AND COALESCE(level,'clause') IN ('clause','section') ORDER BY id",
             (self.enterprise_id,)).fetchall()
 
     def reset_vector_meta(self):
-        """重建向量索引前清空全部向量映射（chunk.vector_id + vector_index）。"""
+        """清空【本企业】向量映射（chunk.vector_id + vector_index）。
+
+        已废弃（勿用于全量重建）：共享索引重建后必须整体重写映射，否则别企业
+        映射会与新的 vector_id 错位；改用 rewrite_vector_meta()。
+        """
         self.conn.execute("DELETE FROM vector_index WHERE enterprise_id=?", (self.enterprise_id,))
         self.conn.execute(
             "UPDATE chunk SET vector_id=NULL WHERE enterprise_id=? AND parent_id IS NOT NULL",
             (self.enterprise_id,))
         self.conn.commit()
+
+    def all_ready_child_rows(self) -> List[Tuple[int, str, str, int]]:
+        """跨企业可检索块（id, content, enterprise_id, doc_id）。
+
+        共享 faiss.index 是全库一份，重建必须覆盖所有企业的块；按单企业取块
+        等于用局部数据覆盖全量索引（旧 rebuild_index 的破坏点）。
+        """
+        return self.conn.execute(
+            "SELECT id, content, enterprise_id, doc_id FROM chunk WHERE status='ready' "
+            "AND COALESCE(level,'clause') IN ('clause','section') ORDER BY id").fetchall()
+
+    def rewrite_vector_meta(self, mapping: List[Tuple[int, int, str, int]]):
+        """全量重写向量映射（跨企业）：mapping = [(chunk_id, vector_id, enterprise_id, doc_id)]。
+
+        单事务「清空 → 回填」，中途失败整体回滚，不会留下半截映射。
+        """
+        c = self.conn
+        try:
+            c.execute("DELETE FROM vector_index")
+            c.execute("UPDATE chunk SET vector_id=NULL WHERE parent_id IS NOT NULL")
+            c.executemany("UPDATE chunk SET vector_id=? WHERE id=?",
+                          [(v, cid) for cid, v, _, _ in mapping])
+            c.executemany(
+                "INSERT INTO vector_index(vector_id,chunk_id,doc_id,enterprise_id) VALUES(?,?,?,?)",
+                [(v, cid, did, ent) for cid, v, ent, did in mapping])
+            c.commit()
+        except Exception:
+            c.rollback()
+            raise
 
     # ---------- 去重（任务 3 步骤 6）----------
 

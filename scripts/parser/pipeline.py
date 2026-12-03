@@ -3,7 +3,8 @@ pipeline.py —— 任务 3 编排：解析 → 清洗 → 分块 → 去重 →
 
 - ingest_file: 单文件入库，含重复拦截与增量更新；传入 doc_id 时跳过建文档/去重（kb 上传后台任务用）
 - vectorize: BGE 编码未向量化子块，**追加**写入既有 FAISS 索引（不覆盖旧向量）
-- rebuild_index: 删除文档/块后，重编码剩余子块并全量重写索引与映射
+- rebuild_index: 删除文档/块后，重编码剩余子块并全量重写索引与映射（跨企业；
+  只负责"已有块重编码"，从原始文件重建请用 scripts/rebuild_kb.py）
 """
 from __future__ import annotations
 
@@ -17,6 +18,25 @@ from .store import SQLiteStore
 from .base import locate_span
 
 SUPPORTED = ("pdf", "docx", "md", "txt")
+
+
+def _write_index_atomic(index, index_path: str) -> None:
+    """先写同目录临时文件再 os.replace 覆盖，读者永远看到完整索引。
+
+    直接 write_index 到正式路径时，重建期间（含失败）读者可能读到半截文件而 500。
+    """
+    import faiss
+    os.makedirs(os.path.dirname(index_path) or ".", exist_ok=True)
+    tmp = f"{index_path}.tmp.{os.getpid()}"
+    try:
+        faiss.write_index(index, tmp)
+        os.replace(tmp, index_path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _load_model(model: Union[str, object]):
@@ -110,11 +130,10 @@ def vectorize(store: SQLiteStore, model: Union[str, object], index_path: str) ->
         embs = np.asarray(mdl.encode(texts, normalize_embeddings=True,
                                      show_progress_bar=False), dtype="float32")
         dim = embs.shape[1]
-        os.makedirs(os.path.dirname(index_path) or ".", exist_ok=True)
         index = faiss.read_index(index_path) if os.path.exists(index_path) else faiss.IndexFlatIP(dim)
         base = index.ntotal
         index.add(embs)
-        faiss.write_index(index, index_path)
+        _write_index_atomic(index, index_path)
     except Exception as e:
         return {"error": f"vectorize_failed: {e}"}
 
@@ -125,29 +144,42 @@ def vectorize(store: SQLiteStore, model: Union[str, object], index_path: str) ->
 
 
 def rebuild_index(store: SQLiteStore, model: Union[str, object], index_path: str) -> Dict:
-    """全量重建索引：删除文档/块后，重编码剩余 ready 子块并重写映射（向量不持久化，故必须重编码）。
+    """删除文档/块后重编码剩余子块，全量重写【共享】索引与映射。
 
-    剩余为 0 时删除索引文件（检索侧将按空库返回 3002）。
+    与旧实现的差别（P1-3）：
+      - 块读取与映射重写都跨企业。faiss.index 全库只有一份，按单企业重建
+        （旧 `ready_child_rows` + `reset_vector_meta`）会把别企业向量清空。
+      - 索引先写临时文件再 os.replace，重建期间在线请求继续用旧索引，不会 500。
+      - 剩余为 0 时写 0 向量的同维索引，而不是删文件（检索侧读不到文件会抛异常）。
+    本函数只做"已有块重编码"；从原始文件全量重建请用 scripts/rebuild_kb.py。
     """
     import numpy as np
     import faiss
     t0 = time.time()
     mdl = _load_model(model)
-    rows = store.ready_child_rows()
+    rows = store.all_ready_child_rows()
     if not rows:
+        dim = None
         if os.path.exists(index_path):
-            os.remove(index_path)
-        return {"encoded": 0, "index_removed": True, "elapsed_sec": round(time.time() - t0, 1)}
+            try:
+                dim = faiss.read_index(index_path).d
+            except Exception:
+                dim = None
+        if dim:
+            _write_index_atomic(faiss.IndexFlatIP(dim), index_path)
+        store.rewrite_vector_meta([])
+        return {"encoded": 0, "index_emptied": True,
+                "elapsed_sec": round(time.time() - t0, 1)}
 
     embs = np.asarray(mdl.encode([r[1] for r in rows], normalize_embeddings=True,
                                  show_progress_bar=False), dtype="float32")
     dim = embs.shape[1]
     index = faiss.IndexFlatIP(dim)
     index.add(embs)
-    os.makedirs(os.path.dirname(index_path) or ".", exist_ok=True)
-    faiss.write_index(index, index_path)
-    store.reset_vector_meta()
-    for i, (cid, _) in enumerate(rows):
-        store.set_vectorized(cid, i)
+    _write_index_atomic(index, index_path)
+    # 索引与映射是两处存储，只能顺序换：先索引后映射，窗口内新建的检索器
+    # 可能用到旧映射，下一次 invalidate 即恢复（删/改块调用方随后都会 invalidate）
+    store.rewrite_vector_meta([(cid, i, ent, did)
+                               for i, (cid, _text, ent, did) in enumerate(rows)])
     return {"encoded": len(rows), "dim": dim, "index_path": index_path,
             "elapsed_sec": round(time.time() - t0, 1)}
