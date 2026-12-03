@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import uuid
 
@@ -26,6 +27,9 @@ from ...response import AppError, ok
 from ...schemas import ChatMessageIn, SessionCreate
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+# 真流式开关：默认开启；置 CHAT_TRUE_STREAM=0 可回退到"整段生成后再脱敏推送"
+_TRUE_STREAM = os.getenv("CHAT_TRUE_STREAM", "1") == "1"
 
 
 def _sse(event: str, data: dict) -> str:
@@ -223,9 +227,14 @@ async def chat_message(sid: str, body: ChatMessageIn, user: dict = Depends(get_c
             if attempt:
                 r = {"hits": [], "top1_vec": None, "lex_top1": 0.0,
                      "rerank_top": None, "elapsed": 0.0}
-    citations = [{"chunk_id": h.chunk_id, "doc_name": h.doc_name,
-                  "section_path": h.section_path, "snippet": h.content[:200]}
-                 for h in r["hits"]]
+    # 引用摘要也是输出旁路：必须脱敏后再下发给前端/落库，避免整段 mask 之外漏出原文
+    citations = []
+    for h in r["hits"]:
+        snippet, masked = sensitive.mask(h.content[:200], ent)
+        for w in masked:
+            log_sensitive_hit(ent, "output", w, sid, user.get("username"))
+        citations.append({"chunk_id": h.chunk_id, "doc_name": h.doc_name,
+                          "section_path": h.section_path, "snippet": snippet})
     retrieved_ids = [h.chunk_id for h in r["hits"]]
     t0 = time.time()
 
@@ -281,18 +290,44 @@ async def chat_message(sid: str, body: ChatMessageIn, user: dict = Depends(get_c
                      "content": f"问题：{body.content}\n\n参考资料：\n{context}"},
                 ]
                 mode = "llm"
-                async for delta in stream_chat(row["api_base"] or "",
-                                               key, row["model_name"] or "gpt-3.5-turbo",
-                                               float(row["temperature"] or 0.3), messages,
-                                               max_tokens=settings.LLM_MAX_TOKENS):
-                    answer += delta
-                # 输出侧脱敏：整段生成完成后统一 mask，避免未脱敏内容从 delta 流漏出
-                answer, masked = sensitive.mask(answer, ent)
-                for w in masked:
-                    log_sensitive_hit(ent, "output", w, sid, user.get("username"))
-                for i in range(0, len(answer), 90):
-                    yield _sse("delta", {"text": answer[i:i + 90]})
+                stream = stream_chat(row["api_base"] or "",
+                                     key, row["model_name"] or "gpt-3.5-turbo",
+                                     float(row["temperature"] or 0.3), messages,
+                                     max_tokens=settings.LLM_MAX_TOKENS)
+                if _TRUE_STREAM:
+                    # 真流式：逐 delta 增量脱敏，首字在生成结束前即可推送
+                    async for piece, words in sensitive.mask_stream_async(stream, ent):
+                        for w in words:
+                            log_sensitive_hit(ent, "output", w, sid, user.get("username"))
+                        answer += piece
+                        yield _sse("delta", {"text": piece})
+                else:
+                    # 回退分支（CHAT_TRUE_STREAM=0）：整段生成后统一 mask
+                    async for delta in stream:
+                        answer += delta
+                    answer, masked = sensitive.mask(answer, ent)
+                    for w in masked:
+                        log_sensitive_hit(ent, "output", w, sid, user.get("username"))
+                    for i in range(0, len(answer), 90):
+                        yield _sse("delta", {"text": answer[i:i + 90]})
             except Exception as e:
+                # 真流式可能已推送半段：把已脱敏内容落库，避免"前端有答案、库里没记录"
+                if answer:
+                    answer, _ = sensitive.mask(answer, ent)   # 幂等：已是脱敏文本时不改变
+                    conn = get_conn()
+                    try:
+                        conn.execute(
+                            "INSERT INTO message(message_id,session_id,role,content,citations,"
+                            "retrieved_chunk_ids,latency_ms,is_ai,is_refused,answer_mode,model_name) "
+                            "VALUES(?,?,?,?,?,?,?,1,0,?,?)",
+                            (f"m-{uuid.uuid4().hex[:10]}", sid, "assistant", answer,
+                             json.dumps(citations, ensure_ascii=False),
+                             json.dumps(retrieved_ids),
+                             int((time.time() - t0) * 1000), "llm_partial",
+                             row["model_name"] if row else None))
+                        conn.commit()
+                    finally:
+                        conn.close()
                 yield _sse("error", {"code": 3003, "message": f"大模型调用失败：{str(e)[:160]}"})
                 return
         else:
@@ -404,7 +439,8 @@ async def rewrite_to_cs(body: RewriteIn, user: dict = Depends(get_current_user))
     text = (body.text or "").strip()
     if not text:
         raise AppError(1000, "内容为空")
-    row = active_llm(current_ent(user))
+    ent = current_ent(user)
+    row = active_llm(ent)
     if not row or not row["api_key_enc"]:
         raise AppError(3003, "尚未配置大模型，无法生成客服话术")
     key = decrypt_secret(row["api_key_enc"])
@@ -421,7 +457,11 @@ async def rewrite_to_cs(body: RewriteIn, user: dict = Depends(get_current_user))
                                  float(row["temperature"] or 0.3), messages)
     except Exception as e:
         raise AppError(3003, f"话术生成失败：{str(e)[:120]}")
-    return ok({"text": out.strip()})
+    # 输出侧脱敏：话术同样可能带出敏感词
+    out, masked = sensitive.mask(out.strip(), ent)
+    for w in masked:
+        log_sensitive_hit(ent, "output", w, None, user.get("username"))
+    return ok({"text": out})
 
 
 @router.post("/sessions/{sid}/clear-context", response_model=None)

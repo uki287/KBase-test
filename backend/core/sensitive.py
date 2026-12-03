@@ -90,6 +90,7 @@ def _build(enterprise_id: str) -> dict:
     root: dict = {}
     words = [(w, False) for w in load_baseline()] + load_custom(enterprise_id)
     kept = skipped = 0
+    max_len = 0
     for w, allow_short in words:
         if not w:
             continue
@@ -101,7 +102,8 @@ def _build(enterprise_id: str) -> dict:
             node = node.setdefault(ch, {})
         node[_END] = True
         kept += 1
-    return {"root": root, "count": kept, "skipped_short": skipped,
+        max_len = max(max_len, len(w))
+    return {"root": root, "count": kept, "skipped_short": skipped, "max_len": max_len,
             "baseline_ok": _BASELINE_PATH.exists()}
 
 
@@ -127,7 +129,8 @@ def stats(enterprise_id: str) -> dict:
     """词表概况，供后台展示。"""
     t = _get(enterprise_id)
     return {"word_count": t["count"], "skipped_short": t["skipped_short"],
-            "baseline_ok": t["baseline_ok"], "short_word_len": SHORT_WORD_LEN}
+            "max_word_len": t["max_len"], "baseline_ok": t["baseline_ok"],
+            "short_word_len": SHORT_WORD_LEN}
 
 
 # --------------------------------------------------------------------------
@@ -170,8 +173,8 @@ def check(text: str, enterprise_id: str) -> Optional[str]:
     return hits[0][2] if hits else None
 
 
-def mask(text: str, enterprise_id: str) -> Tuple[str, List[str]]:
-    """输出侧：命中词逐字替换为 *，返回 (处理后文本, 命中词列表)。"""
+def _mask_with_spans(text: str, enterprise_id: str):
+    """输出侧内部实现：返回 (脱敏文本, [(起, 止, 命中词)])，供整段与增量共用。"""
     hits = scan(text, enterprise_id)
     if not hits:
         return text, []
@@ -179,4 +182,81 @@ def mask(text: str, enterprise_id: str) -> Tuple[str, List[str]]:
     for start, end, _ in hits:
         for k in range(start, end):
             chars[k] = "*"
-    return "".join(chars), [w for _, _, w in hits]
+    return "".join(chars), hits
+
+
+def mask(text: str, enterprise_id: str) -> Tuple[str, List[str]]:
+    """输出侧：命中词逐字替换为 *，返回 (处理后文本, 命中词列表)。"""
+    out, hits = _mask_with_spans(text, enterprise_id)
+    return out, [w for _, _, w in hits]
+
+
+def max_word_len(enterprise_id: str) -> int:
+    """当前企业生效词库的最长词长（增量脱敏保留尾部的依据）。"""
+    return int(_get(enterprise_id)["max_len"])
+
+
+class _StreamMasker:
+    """增量脱敏状态机：同步/异步生成器共用，保证跨切片敏感词不漏。"""
+
+    def __init__(self, enterprise_id: str):
+        self.enterprise_id = enterprise_id
+        # 尾部保留「最长词长-1」个字符，使被切片拆开的词下一轮能完整匹配
+        self.keep = max(1, max_word_len(enterprise_id) - 1)
+        self.tail = ""
+        self.base = 0            # tail[0] 在完整文本中的绝对下标
+        self.reported = set()    # 已上报命中的绝对起点，避免跨轮重复落库
+
+    def feed(self, delta: str):
+        """喂入一个增量，返回 (可安全推送的前缀, 本轮新确认的命中词)。"""
+        buf = self.tail + delta
+        out, spans = _mask_with_spans(buf, self.enterprise_id)
+        emit_len = max(0, len(out) - self.keep)
+        emit, self.tail = out[:emit_len], out[emit_len:]
+        words = []
+        for start, end, word in spans:
+            abs_start = self.base + start
+            # 命中起点已进入推送前缀即可上报（词已被完整识别并脱敏）；整词都在尾部则留到下一轮
+            if start < emit_len and abs_start not in self.reported:
+                self.reported.add(abs_start)
+                words.append(word)
+        self.base += emit_len
+        return emit, words
+
+    def flush(self):
+        """流结束：推送剩余尾部并上报其中尚未上报的命中。"""
+        if not self.tail:
+            return "", []
+        out, spans = _mask_with_spans(self.tail, self.enterprise_id)
+        words = []
+        for start, _, word in spans:
+            abs_start = self.base + start
+            if abs_start not in self.reported:
+                self.reported.add(abs_start)
+                words.append(word)
+        self.tail = ""
+        return out, words
+
+
+def mask_stream(text_iter, enterprise_id: str):
+    """同步增量脱敏：yield (安全文本, 本轮新命中词列表)。"""
+    m = _StreamMasker(enterprise_id)
+    for delta in text_iter:
+        emit, words = m.feed(delta)
+        if emit:
+            yield emit, words
+    emit, words = m.flush()
+    if emit:
+        yield emit, words
+
+
+async def mask_stream_async(text_iter, enterprise_id: str):
+    """异步增量脱敏：供 async for 的 LLM 流使用。"""
+    m = _StreamMasker(enterprise_id)
+    async for delta in text_iter:
+        emit, words = m.feed(delta)
+        if emit:
+            yield emit, words
+    emit, words = m.flush()
+    if emit:
+        yield emit, words
