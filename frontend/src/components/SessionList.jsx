@@ -56,9 +56,15 @@ export default function SessionList({ onCollapse }) {
           <div key={g.name} className="sess-group">
             <div className="sess-group-h">{g.name}</div>
             {g.items.map((s) => (
+              /* 键盘可达：role=button + tabIndex + Enter/Space（此前只有 div onClick，键盘用户无法选中会话） */
               <div key={s.session_id}
                 className={'sess-item' + (s.session_id === sid ? ' on' : '')}
+                role="button" tabIndex={0}
+                aria-current={s.session_id === sid ? 'true' : undefined}
                 onClick={() => openSess(s.session_id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openSess(s.session_id) }
+                }}
                 title={s.last_message || s.title || '新对话'}>
                 <div className="sess-line1">
                   <span className="s-title">{s.title || '新对话'}</span>
@@ -66,7 +72,14 @@ export default function SessionList({ onCollapse }) {
                 </div>
                 <div className="sess-line2">
                   <span className="s-prev">{s.last_message || '（暂无提问）'}</span>
-                  <span className="x" onClick={(e) => { e.stopPropagation(); delSess(s.session_id) }}>✕</span>
+                  <span className="x" role="button" tabIndex={0}
+                    aria-label={`删除会话「${s.title || '新对话'}」`} title="删除该会话"
+                    onClick={(e) => { e.stopPropagation(); delSess(s.session_id) }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault(); e.stopPropagation(); delSess(s.session_id)
+                      }
+                    }}>✕</span>
                 </div>
               </div>
             ))}

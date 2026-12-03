@@ -87,38 +87,22 @@ button { font: inherit; cursor: pointer; }
   padding:2px 10px;font-size:12px;margin-right:6px; }
 
 /* ---------- 对话 ---------- */
-.chat-wrap { display: flex; flex-direction: column; height: calc(100vh - 56px - 44px); min-width: 0; }
 .sess-list-col { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .sess-list { flex: 1; overflow: auto; margin-top: 4px; }
-.sess-item { display: flex; align-items: center; gap: 8px; padding: 8px 10px;
-  border-radius: 8px; cursor: pointer; color: #55556e; white-space: nowrap; }
-.sess-item .s-ic { flex: none; width: 18px; text-align: center; opacity: .75; }
-.sess-item .s-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+/* 会话项：两行（标题 + 摘要），故用 block 而非 flex */
+.sess-item { display: block; padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  color: #55556e; white-space: normal; }
 .sess-item:hover { background: var(--brand-50); }
 .sess-item.on { background: var(--brand); color: #fff; }
 .sess-item .x { flex: none; opacity: 0; padding: 0 2px; }
 .sess-item:hover .x { opacity: .7; }
 .btn.active { background: var(--brand-50); border-color: var(--brand); color: var(--brand); }
-.chat-col { display: flex; flex-direction: column; height: 100%; min-height: 0; flex: 1; }
 
 /* 生成中占位 */
 .gen-hint { color: var(--muted); animation: genpulse 1.3s ease-in-out infinite; }
 @keyframes genpulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
-.msgs { flex: 1; overflow: auto; padding: 8px 4px; }
-.msg { max-width: 82%; margin: 0 0 14px; }
-.msg.user { margin-left: auto; }
-.msg .bubble { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; word-break: break-word; }
-.msg.user .bubble { background: var(--brand); color: #fff; border-bottom-right-radius: 4px; }
-.msg.ai .bubble { background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
-.msg .meta { font-size: 12px; color: var(--muted); margin: 4px 2px; display:flex; gap:10px; align-items:center; }
-.cite { display: inline-block; background: var(--brand-50); color: var(--brand); font-size: 12px;
-  padding: 2px 8px; border-radius: 6px; margin: 2px 6px 2px 0; cursor: pointer; }
-.cite b { color: var(--muted); font-weight: 400; }
-.refuse { color: var(--warn); }
 .stagebar { font-size: 12px; color: var(--muted); padding: 4px 8px; }
 .ai-label { color: var(--muted); font-size: 11px; }
-.composer { display: flex; gap: 10px; background:#fff; border:1px solid var(--line); border-radius:12px; padding:8px; }
-.composer textarea { flex: 1; border: 0; resize: none; outline: 0; font: inherit; min-height: 48px; padding: 6px; }
 
 /* ---------- 统计 ---------- */
 .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
@@ -161,6 +145,9 @@ textarea.area:focus { outline: 2px solid var(--brand-50); border-color: var(--br
 .kbrow { cursor: pointer; }
 .kbrow:hover td { background: #f7f6fd; }
 .kbrow.sel td { background: #eeecfc; }
+/* 键盘可达时的焦点环（会话项 / Tab / 表格行统一） */
+.sess-item:focus-visible, .tab:focus-visible, .kbrow:focus-visible {
+  outline: 2px solid var(--brand); outline-offset: -2px; }
 .kbrow.flash td { animation: rowflash 3s ease-out; }
 @keyframes rowflash {
   0%, 60% { background: #e6e3ff; }
@@ -173,29 +160,12 @@ textarea.area:focus { outline: 2px solid var(--brand-50); border-color: var(--br
 .toast.err { background: #fdebec; color: var(--err); border: 1px solid #f6c5ca; }
 
 /* ---------- 对话页增强：引用抽屉 / 操作条 / 快捷提问 / 追问 ---------- */
-.cite { cursor: pointer; }
-.cite:hover { background: var(--brand-50); }
-.drawer-mask { position: fixed; inset: 0; background: rgba(20, 20, 35, 0.28); z-index: 200; }
-.drawer { position: fixed; top: 0; right: 0; height: 100%; width: 430px; max-width: 92vw; background: #fff;
-  z-index: 201; box-shadow: -8px 0 24px rgba(35, 35, 56, 0.14); display: flex; flex-direction: column; }
-.drawer-h { padding: 14px 16px; border-bottom: 1px solid var(--line); display: flex;
-  justify-content: space-between; align-items: center; gap: 8px; }
-.drawer-b { padding: 14px 16px; overflow: auto; white-space: pre-wrap; font-size: 13px;
-  line-height: 1.75; color: var(--text); flex: 1; }
 .opbar { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .opchip { font-size: 12px; color: var(--brand); cursor: pointer; border: 1px solid var(--line);
   border-radius: 6px; padding: 2px 8px; background: #fff; }
 .opbar a { font-size: 12px; color: var(--brand); cursor: pointer; border: 1px solid var(--line);
   border-radius: 6px; padding: 2px 8px; background: #fff; }
 .opbar a:hover, .opchip:hover { background: var(--brand-50); }
-.sugg { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-.sugg span { font-size: 12px; padding: 3px 10px; border-radius: 14px; border: 1px solid var(--line);
-  color: var(--muted); cursor: pointer; }
-.sugg span:hover { border-color: var(--brand); color: var(--brand); background: var(--brand-50); }
-.quick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
-.quick button { text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
-  background: #fff; cursor: pointer; font-size: 13px; color: var(--text); }
-.quick button:hover { border-color: var(--brand); background: var(--brand-50); }
 .csbox { margin-top: 10px; background: #f7f7fb; border: 1px dashed var(--line);
   border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.7; }
 .toast-top { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 300;
@@ -216,11 +186,6 @@ textarea.area:focus { outline: 2px solid var(--brand-50); border-color: var(--br
 .chat-head .head-l, .chat-head .head-r { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
 /* 会话入口下拉 */
-.sess-menu { position: relative; }
-.sess-pop { position: absolute; right: 0; top: 34px; z-index: 60; width: 270px; background: #fff;
-  border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(35,35,56,.14); padding: 10px; }
-.sess-pop-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.sess-pop-list { max-height: 320px; overflow: auto; }
 
 /* 本会话时间带 */
 .hist-band { flex: none; display: flex; gap: 6px; overflow-x: auto; padding: 8px 0;
@@ -332,6 +297,22 @@ textarea.area:focus { outline: 2px solid var(--brand-50); border-color: var(--br
   .chat-head { flex-wrap: wrap; }
 }
 
+/* ---------- 全局提示 toast（toast.js；替代 alert）----------
+   顶部居中堆叠、自动消失、点击可关；流式问答期间不阻塞渲染线程。
+   选择器限定在 .toast-host 下：知识库页另有同名局部 .toast（页内状态条），不能互相污染。 */
+.toast-host { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 900;
+  display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
+.toast-host > .toast { pointer-events: auto; cursor: pointer; max-width: min(520px, 88vw);
+  padding: 9px 16px; border-radius: 20px; font-size: 13px; line-height: 1.5; color: #fff;
+  background: #232338; box-shadow: 0 6px 20px rgba(35, 35, 56, .22);
+  opacity: 0; transform: translateY(-6px);
+  transition: opacity .2s ease, transform .2s ease; }
+.toast-host > .toast.in { opacity: 1; transform: none; }
+.toast-host > .toast.out { opacity: 0; transform: translateY(-6px); }
+.toast-host > .toast-ok { background: var(--ok); }
+.toast-host > .toast-error { background: var(--err); }
+.toast-host > .toast-warn { background: var(--warn); }
+
 /* ---------- 对话页左栏拖拉条（V6.18）----------
    放在 aside 与 main 之间：左右各压 4px 热区（负外边距不占布局宽度 → 拖动时正文不抖）。
    分隔线由它来画（aside 去掉右边框），静止细灰线、hover / 聚焦 / 拖动时变品牌色并加宽。 */
@@ -373,7 +354,6 @@ body.aside-resizing .app-aside { transition: none; }
 .icon-btn:hover { background: var(--brand-50); color: var(--brand); }
 .new-sess { width: 100%; margin-bottom: 12px; }
 .sess-group-h { font-size: 11px; color: var(--muted); padding: 8px 10px 4px; }
-.sess-item { display: block; padding: 7px 10px; white-space: normal; }
 .sess-line1 { display: flex; align-items: baseline; gap: 8px; }
 .s-title { flex: 1; min-width: 0; font-size: 13px; color: var(--text);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -1,7 +1,7 @@
 // AnswerBlock —— 一轮问答的展示单元：问题行 → 来源排 → 答案正文 → 操作行 → 接着问
 import React, { useEffect, useState } from 'react'
 import SourceRow from './SourceRow.jsx'
-import { api } from '../api.js'
+import { api, auth, onAuthClear } from '../api.js'
 
 const MASK = { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }
 const MODAL = { background: '#fff', borderRadius: 10, padding: '20px 24px', minWidth: 260, maxWidth: '90%', boxShadow: '0 8px 30px rgba(0,0,0,0.2)' }
@@ -10,17 +10,31 @@ const MODAL = { background: '#fff', borderRadius: 10, padding: '20px 24px', minW
 const DEFAULT_REJECT_TITLE = '知识库中未找到可靠依据'
 const DEFAULT_REJECT_HINT = '该问题超出当前知识库覆盖范围，建议补充相关资料，或换一种问法再试。'
 
-/* 转人工配置：一页可能挂多个 AnswerBlock，用模块级缓存保证只请求一次 */
-let _supportCache = null
-let _supportPromise = null
+/* 转人工配置：一页可能挂多个 AnswerBlock，用模块级缓存保证只请求一次。
+   缓存按【登录账号 + 企业】分键，并提供失效入口 —— 否则同一浏览器换账号后
+   会继续沿用上一账号/企业的拒答文案与客服热线（跨租户信息泄漏）。 */
+let _supportCache = null          // { key, data }
+let _supportPromise = null        // { key, promise }
+function supportKey() {
+  const u = auth.user
+  return `${u?.enterprise_id || ''}|${u?.username || ''}`
+}
+export function invalidateSupportCache() {
+  _supportCache = null
+  _supportPromise = null
+}
+// 登出/换账号时自动失效（auth.clear 触发），避免跨账号沿用上一企业的配置
+onAuthClear(invalidateSupportCache)
 function loadSupport() {
-  if (_supportCache) return Promise.resolve(_supportCache)
-  if (!_supportPromise) {
-    _supportPromise = api.get('/config/support')
-      .then((r) => { _supportCache = r || {}; return _supportCache })
+  const key = supportKey()
+  if (_supportCache && _supportCache.key === key) return Promise.resolve(_supportCache.data)
+  if (!_supportPromise || _supportPromise.key !== key) {
+    const p = api.get('/config/support')
+      .then((r) => { _supportCache = { key, data: r || {} }; return _supportCache.data })
       .catch(() => { _supportPromise = null; return null })
+    _supportPromise = { key, promise: p }
   }
-  return _supportPromise
+  return _supportPromise.promise
 }
 
 export default function AnswerBlock({

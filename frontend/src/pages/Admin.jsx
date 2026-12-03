@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api, auth } from '../api.js'
+import { toastError } from '../toast.js'
 
 export default function Admin() {
   const isAdmin = auth.role === 'admin'
@@ -14,9 +15,15 @@ export default function Admin() {
   return (
     <div>
       <div className="page-h"><h2>管理后台{!isAdmin && <span className="hint" style={{ marginLeft: 8 }}>（只读 · 客服）</span>}</h2></div>
-      <div className="tabs">
+      <div className="tabs" role="tablist">
         {tabs.map(([k, label]) => (
-          <div key={k} className={'tab' + (tab === k ? ' active' : '')} onClick={() => setTab(k)}>{label}</div>
+          /* 键盘可达：role=tab + tabIndex + Enter/Space 切换 */
+          <div key={k} role="tab" tabIndex={0} aria-selected={tab === k}
+            className={'tab' + (tab === k ? ' active' : '')}
+            onClick={() => setTab(k)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTab(k) }
+            }}>{label}</div>
         ))}
       </div>
       {tab === 'stats' ? <StatsTab />
@@ -143,11 +150,11 @@ function UsersTab() {
     catch (e) { setErr(e.message) }
   }
   const setStatus = async (u, status) => {
-    try { await api.put(`/users/${u.id}`, { status }); load() } catch (e) { alert(e.message) }
+    try { await api.put(`/users/${u.id}`, { status }); load() } catch (e) { toastError(e) }
   }
   const del = async (u) => {
     if (!confirm(`删除用户 ${u.username}？`)) return
-    try { await api.delete(`/users/${u.id}`); load() } catch (e) { alert(e.message) }
+    try { await api.delete(`/users/${u.id}`); load() } catch (e) { toastError(e) }
   }
 
   return (

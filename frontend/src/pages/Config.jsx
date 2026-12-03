@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api, auth } from '../api.js'
+import { toastError } from '../toast.js'
 
 export default function Config() {
   const [tab, setTab] = useState('llm')
@@ -7,11 +8,23 @@ export default function Config() {
   return (
     <div>
       <div className="page-h"><h2>配置中心</h2></div>
-      <div className="tabs">
-        <div className={'tab' + (tab === 'llm' ? ' active' : '')} onClick={() => setTab('llm')}>模型配置（共享）</div>
-        {isAdmin && <div className={'tab' + (tab === 'retrieval' ? ' active' : '')} onClick={() => setTab('retrieval')}>分块与检索参数</div>}
-        <div className={'tab' + (tab === 'sensitive' ? ' active' : '')} onClick={() => setTab('sensitive')}>敏感词库</div>
-        <div className={'tab' + (tab === 'support' ? ' active' : '')} onClick={() => setTab('support')}>客服与转人工</div>
+      <div className="tabs" role="tablist">
+        <div role="tab" tabIndex={0} aria-selected={tab === 'llm'}
+          className={'tab' + (tab === 'llm' ? ' active' : '')}
+          onClick={() => setTab('llm')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTab('llm') } }}>模型配置（共享）</div>
+        {isAdmin && <div role="tab" tabIndex={0} aria-selected={tab === 'retrieval'}
+          className={'tab' + (tab === 'retrieval' ? ' active' : '')}
+          onClick={() => setTab('retrieval')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTab('retrieval') } }}>分块与检索参数</div>}
+        <div role="tab" tabIndex={0} aria-selected={tab === 'sensitive'}
+          className={'tab' + (tab === 'sensitive' ? ' active' : '')}
+          onClick={() => setTab('sensitive')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTab('sensitive') } }}>敏感词库</div>
+        <div role="tab" tabIndex={0} aria-selected={tab === 'support'}
+          className={'tab' + (tab === 'support' ? ' active' : '')}
+          onClick={() => setTab('support')}
+          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setTab('support') } }}>客服与转人工</div>
       </div>
       {tab === 'llm' && <LlmMulti />}
       {tab === 'retrieval' && isAdmin && <RetrievalForm />}
@@ -101,10 +114,10 @@ function LlmMulti() {
     }
   }
 
-  const activate = async (id) => { try { await api.post(`/config/llm/${id}/activate`); load() } catch (e) { alert(e.message) } }
+  const activate = async (id) => { try { await api.post(`/config/llm/${id}/activate`); load() } catch (e) { toastError(e) } }
   const remove = async (it) => {
     if (!confirm(`删除模型「${it.name}」？${it.is_active ? '（当前激活，删除后自动启用其他模型）' : ''}`)) return
-    try { await api.delete(`/config/llm/${it.id}`); load() } catch (e) { alert(e.message) }
+    try { await api.delete(`/config/llm/${it.id}`); load() } catch (e) { toastError(e) }
   }
   const test = async (it) => {
     setTestR((m) => ({ ...m, [it.id]: 'ing' }))
@@ -249,7 +262,7 @@ function RetrievalForm() {
       await api.put('/config/retrieval', f)
       setSaved(true)
       await load()
-    } catch (e) { alert(e.message) }
+    } catch (e) { toastError(e) }
   }
   const numField = (label, k, hint) => (
     <div className="field"><label>{label}</label>
@@ -322,14 +335,14 @@ function SensitiveWords() {
   }
 
   const toggle = async (it) => {
-    try { await api.put(`/config/sensitive/${it.id}`, { enabled: !it.enabled }); load() } catch (e) { alert(e.message) }
+    try { await api.put(`/config/sensitive/${it.id}`, { enabled: !it.enabled }); load() } catch (e) { toastError(e) }
   }
   const toggleShort = async (it) => {
-    try { await api.put(`/config/sensitive/${it.id}`, { allow_short: !it.allow_short }); load() } catch (e) { alert(e.message) }
+    try { await api.put(`/config/sensitive/${it.id}`, { allow_short: !it.allow_short }); load() } catch (e) { toastError(e) }
   }
   const remove = async (it) => {
     if (!confirm(`删除敏感词「${it.word}」？`)) return
-    try { await api.delete(`/config/sensitive/${it.id}`); load() } catch (e) { alert(e.message) }
+    try { await api.delete(`/config/sensitive/${it.id}`); load() } catch (e) { toastError(e) }
   }
 
   return (
@@ -429,7 +442,7 @@ function SupportForm() {
       })
       setSaved(true)
       await load()
-    } catch (e) { alert(e.message) }
+    } catch (e) { toastError(e) }
   }
   const ro = !isAdmin
   return (

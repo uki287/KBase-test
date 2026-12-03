@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { api, auth, fmtSize } from '../api.js'
+import { toastError } from '../toast.js'
 
 const STATUS = { pending: ['idle', '排队中'], processing: ['warn', '处理中'], completed: ['ok', '已完成'], failed: ['err', '失败'] }
 
@@ -130,16 +131,21 @@ export default function Kb() {
     if (openId) setOpenId(null)
     setMsg('')
     if (!isAdmin) return                     // 只读角色仅能查看列表
-    const full = await api.get(`/kb/${d.doc_id}`)
-    const p = full.params || {}
-    const tier = TIERS[p.mode] ? p.mode : 'global'
-    setForm({
-      doc_id: d.doc_id, file_name: d.file_name, files: [], tier,
-      chunk_size: p.chunk_size || TIERS.standard.chunk_size,
-      overlap: p.overlap || TIERS.standard.overlap,
-      parent_chunk_size: p.parent_chunk_size || TIERS.standard.parent_chunk_size,
-      prompt: p.prompt || '', adv: false,
-    })
+    try {
+      const full = await api.get(`/kb/${d.doc_id}`)
+      const p = full.params || {}
+      const tier = TIERS[p.mode] ? p.mode : 'global'
+      setForm({
+        doc_id: d.doc_id, file_name: d.file_name, files: [], tier,
+        chunk_size: p.chunk_size || TIERS.standard.chunk_size,
+        overlap: p.overlap || TIERS.standard.overlap,
+        parent_chunk_size: p.parent_chunk_size || TIERS.standard.parent_chunk_size,
+        prompt: p.prompt || '', adv: false,
+      })
+    } catch (e) {
+      setSelId(null)                       // 取详情失败就退出编辑态，避免拿着半截参数提交
+      toastError(e)
+    }
   }
 
   const save = async () => {
@@ -179,17 +185,23 @@ export default function Kb() {
   // ---------- 文档操作 ----------
   const delDoc = async (id) => {
     if (!confirm('删除该文档及其全部知识块并重建索引？')) return
-    try { await api.delete(`/kb/${id}`); if (selId === id) reset(); load() } catch (err) { alert(err.message) }
+    try { await api.delete(`/kb/${id}`); if (selId === id) reset(); load() } catch (err) { toastError(err) }
   }
   const retry = async (id) => {
-    try { const r = await api.post(`/kb/${id}/retry`); trackTask(id, r.task_id); load() } catch (err) { alert(err.message) }
+    try { const r = await api.post(`/kb/${id}/retry`); trackTask(id, r.task_id); load() } catch (err) { toastError(err) }
   }
   const toggleChunks = async (id, ev) => {
     ev.stopPropagation()
     if (openId === id) { setOpenId(null); return }
     setOpenId(id)
-    const r = await api.get(`/kb/${id}/chunks`, { params: { size: 500 } })
-    setChunks(r.items)
+    try {
+      const r = await api.get(`/kb/${id}/chunks`, { params: { size: 500 } })
+      setChunks(r.items)
+    } catch (e) {
+      setOpenId(null)                      // 拉取失败就收起，避免出现空白的展开区
+      setChunks([])
+      toastError(e)
+    }
   }
 
   const editing = !!form.doc_id
@@ -302,7 +314,15 @@ export default function Kb() {
                   <React.Fragment key={d.doc_id}>
                     <tr className={'kbrow' + (selId === d.doc_id ? ' sel' : '')
                       + (flash.includes(d.doc_id) ? ' flash' : '')}
-                        onClick={() => selectDoc(d)} title={isAdmin ? '点击配置该文件' : undefined}>
+                        tabIndex={isAdmin ? 0 : undefined}
+                        role={isAdmin ? 'button' : undefined}
+                        aria-selected={isAdmin ? selId === d.doc_id : undefined}
+                        onClick={() => selectDoc(d)}
+                        onKeyDown={(e) => {
+                          if (!isAdmin) return
+                          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectDoc(d) }
+                        }}
+                        title={isAdmin ? '点击配置该文件（回车同效）' : undefined}>
                       <td className="mono">{d.doc_id}</td>
                       <td style={{ maxWidth: 240, wordBreak: 'break-all' }}>{d.file_name}</td>
                       <td>{d.file_type}</td>

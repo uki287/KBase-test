@@ -431,9 +431,13 @@ def hot_questions(limit: int = 6, user: dict = Depends(get_current_user)):
     return ok([{"question": r[0], "count": r[1]} for r in rows])
 
 
-@router.get("/hotline", response_model=None)
+@router.get("/hotline", response_model=None, deprecated=True)
 def hotline(user: dict = Depends(get_current_user)):
-    """客服热线（转人工时展示/复制）。取值顺序：后台配置 → 环境变量 SUPPORT_HOTLINE。"""
+    """客服热线（**已废弃**，保留仅为兼容旧前端/外部调用）。
+
+    前端自 V6.18 起统一走 `GET /config/support`（一次拿热线 + 拒答文案 + 入口开关），
+    本接口不再被调用；如需热线单一来源，请用 /config/support 的 effective_hotline。
+    """
     return ok({"hotline": get_support(current_ent(user))["effective_hotline"]})
 
 

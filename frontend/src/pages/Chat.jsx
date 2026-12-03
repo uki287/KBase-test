@@ -3,6 +3,7 @@ import { useOutletContext } from 'react-router-dom'
 import { api, auth, chatStream } from '../api.js'
 import { useSession } from '../contexts/SessionContext.jsx'
 import AnswerBlock from '../components/AnswerBlock.jsx'
+import { toastError } from '../toast.js'
 
 const STAGE_TEXT = { retrieving: '检索知识库…' }
 
@@ -85,6 +86,9 @@ export default function Chat() {
   const blockRefs = useRef([])
   const tipTimer = useRef(null)
   const localStreaming = useRef(false)                    // 本端是否正在流式（避免与补拉互相干扰）
+  const streamAbort = useRef(null)                        // 当前流式请求的取消句柄
+  const sidRef = useRef(sid)                              // 当前会话 id（供流式回调判断是否已切走）
+  useEffect(() => { sidRef.current = sid }, [sid])
 
   const push = (m) => setMsgs((prev) => [...prev, m])
   const patchLast = (fn) => setMsgs((prev) => prev.map((m, i) => (i === prev.length - 1 ? fn(m) : m)))
@@ -113,12 +117,24 @@ export default function Chat() {
 
   useEffect(() => {
     if (!sid) return
+    // 切会话：中止上一个会话仍在进行的流式请求，避免把增量写进新会话
+    streamAbort.current?.abort()
+    streamAbort.current = null
     setMsgs([])
     setOrphan('none')
+    setStage('')
+    let alive = true
     api.get(`/chat/sessions/${sid}`)
-      .then((hist) => setMsgs(normMsgs(hist)))
-      .catch(() => setMsgs([]))
+      .then((hist) => { if (alive) setMsgs(normMsgs(hist)) })
+      .catch(() => { if (alive) setMsgs([]) })
+    return () => { alive = false }          // 卸载/再切换后丢弃旧响应，避免覆盖新会话
   }, [sid])
+
+  // 组件卸载：中止流式 + 清掉提示定时器（避免卸载后 setState）
+  useEffect(() => () => {
+    streamAbort.current?.abort()
+    clearTimeout(tipTimer.current)
+  }, [])
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [msgs, stage])
 
@@ -126,7 +142,7 @@ export default function Chat() {
     const id = Number(e.target.value)
     if (!id) return
     try { await api.post(`/config/llm/${id}/activate`); await api.get('/config/llm/options').then(setModels) }
-    catch (err) { alert(err.message) }
+    catch (err) { toastError(err) }
   }
 
   const clearContext = async () => {
@@ -135,23 +151,28 @@ export default function Chat() {
       await api.post(`/chat/sessions/${sid}/clear-context`)
       setMsgs([])                        // 立即清空当前对话视图（与后端边界一致）
       flash('上下文已清空，已开启新一轮对话')
-    } catch (e) { alert(e.message) }
+    } catch (e) { toastError(e) }
   }
 
   const send = async (preset) => {
     const q = (preset ?? input).trim()
     if (!q || busy || !sid) return
+    const reqSid = sid                          // 绑定发起时的会话：切走后回调一律丢弃
+    const ctrl = new AbortController()
+    streamAbort.current = ctrl
+    const alive = () => sidRef.current === reqSid && !ctrl.signal.aborted
     setInput(''); setBusy(true); setStage('retrieving')
     setOrphan('none')
     localStreaming.current = true
     push({ role: 'user', content: q })
     push({ role: 'ai', content: '', citations: [], streaming: true })
     try {
-      await chatStream(sid, q, {
-        onStage: (o) => setStage(o.stage),
-        onCitations: (cits) => patchLast((m) => ({ ...m, citations: cits })),
-        onDelta: (t) => patchLast((m) => ({ ...m, content: m.content + t })),
+      await chatStream(reqSid, q, {
+        onStage: (o) => { if (alive()) setStage(o.stage) },
+        onCitations: (cits) => { if (alive()) patchLast((m) => ({ ...m, citations: cits })) },
+        onDelta: (t) => { if (alive()) patchLast((m) => ({ ...m, content: m.content + t })) },
         onDone: (o) => {
+          if (!alive()) return
           patchLast((m) => ({ ...m, streaming: false, is_refused: o.is_refused,
             reason: o.reason, message_id: o.message_id, latency: o.latency_ms,
             mode: o.answer_mode, used_rounds: o.used_rounds,
@@ -161,14 +182,21 @@ export default function Chat() {
           refresh?.().catch?.(() => {})
         },
         onError: (o) => {
+          if (!alive()) return
           patchLast((m) => ({ ...m, streaming: false, content: m.content || `⚠️ ${o.message || '出错了'}` }))
           setStage('')
         },
-      })
+      }, 90000, 30000, ctrl.signal)
     } catch (e) {
-      patchLast((m) => ({ ...m, streaming: false, content: m.content || `⚠️ ${e.message}` }))
-      setStage('')
-    } finally { localStreaming.current = false; setBusy(false) }
+      if (alive()) {
+        patchLast((m) => ({ ...m, streaming: false, content: m.content || `⚠️ ${e.message}` }))
+        setStage('')
+      }
+    } finally {
+      if (streamAbort.current === ctrl) streamAbort.current = null
+      localStreaming.current = false
+      setBusy(false)
+    }
   }
 
   const feedback = async (msg, idx, rating) => {
@@ -190,7 +218,7 @@ export default function Chat() {
     try {
       const r = await api.post('/chat/rewrite', { text: m.content })
       patchAt(idx, (x) => ({ ...x, csText: r.text }))
-    } catch (e) { alert(e.message) } finally { setRwBusy(-1) }
+    } catch (e) { toastError(e) } finally { setRwBusy(-1) }
   }
 
   // 追问建议：取本次命中的同文档章节（零 LLM 成本）
@@ -239,7 +267,8 @@ export default function Chat() {
       if (tries >= ORPHAN_MAX_TRIES) { clearInterval(timer); if (alive) setOrphan('gaveup') }
     }, ORPHAN_POLL_MS)
     return () => { alive = false; clearInterval(timer) }
-  }, [sid, lastIncomplete, msgs.length])
+    // 不依赖 msgs.length：否则每次增量/补拉都会重建 interval 并把 tries 计数清零（永不放弃）
+  }, [sid, lastIncomplete])
 
   const histTicks = useMemo(
     () => rounds.map((r, i) => ({ i, text: String(msgs[r.qi]?.content || '').slice(0, 20) })),
