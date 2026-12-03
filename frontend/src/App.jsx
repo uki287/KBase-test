@@ -45,10 +45,14 @@ function Shell() {
   const [asideW, setAsideW] = useState(() => clampAsideW(Number(localStorage.getItem(ASIDE_W_KEY))))
   const [dragging, setDragging] = useState(false)
   const drag = useRef(null)
-  const toggleAside = () => setAsideOpen((v) => {
-    localStorage.setItem('kb_aside', v ? '0' : '1')
-    return !v
-  })
+  const toggleAside = () => {
+    drag.current = null                  // 收起时若正在拖动，清掉残留状态（否则 body 会留在拖动态）
+    setDragging(false)
+    setAsideOpen((v) => {
+      localStorage.setItem('kb_aside', v ? '0' : '1')
+      return !v
+    })
+  }
 
   // 视口变化 → 重新夹取（"页面 1/5"这一上限随窗口宽度变化）
   useEffect(() => {
