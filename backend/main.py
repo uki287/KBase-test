@@ -14,6 +14,9 @@ from .db import init_db
 from .response import register_handlers
 from .api.v1 import auth, chat, config, debug, kb, logs, stats, tasks, users
 
+# 启动自检：生产环境若仍在用内置默认 SECRET_KEY / 弱管理员口令，直接拒绝启动（批次 A）
+settings.assert_production_secrets()
+
 # 文档开关：dev 开放 /docs；非 dev（生产）关闭，避免暴露内部接口契约给终端
 _DOCS = {} if settings.APP_ENV == "dev" else \
     {"docs_url": None, "redoc_url": None, "openapi_url": None}

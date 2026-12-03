@@ -4,8 +4,9 @@ import { api, auth } from '../api.js'
 
 export default function Login() {
   const nav = useNavigate()
-  const [u, setU] = useState('admin')
-  const [p, setP] = useState('admin123')
+  /* 不再预填 admin/admin123：预填等于把默认口令摆在页面上，一点即入管理员 */
+  const [u, setU] = useState('')
+  const [p, setP] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -26,15 +27,19 @@ export default function Login() {
           <span className="dot">知</span>
           <span>企业知识库智能客服</span>
         </div>
-        <div className="field"><label>账号</label>
-          <input className="input" value={u} onChange={(e) => setU(e.target.value)} autoFocus /></div>
-        <div className="field"><label>密码</label>
-          <input className="input" type="password" value={p} onChange={(e) => setP(e.target.value)} /></div>
+        <div className="field"><label htmlFor="login-u">账号</label>
+          <input id="login-u" className="input" value={u} autoComplete="username"
+            onChange={(e) => setU(e.target.value)} autoFocus /></div>
+        <div className="field"><label htmlFor="login-p">密码</label>
+          <input id="login-p" className="input" type="password" value={p} autoComplete="current-password"
+            onChange={(e) => setP(e.target.value)} /></div>
         {err && <div style={{ color: 'var(--err)', marginBottom: 10 }}>{err}</div>}
         <button className="btn primary" style={{ width: '100%' }} disabled={busy}>
           {busy ? '登录中…' : '登 录'}
         </button>
-        <div className="hint" style={{ marginTop: 12 }}>默认管理员：admin / admin123（可在用户管理修改）</div>
+        <div className="hint" style={{ marginTop: 12 }}>
+          账号由管理员分配。首次部署请用 backend/.env 中配置的管理员账号登录，并立即修改密码。
+        </div>
       </form>
     </div>
   )

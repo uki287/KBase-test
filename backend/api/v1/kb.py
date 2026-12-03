@@ -14,6 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Uplo
 
 from ...core import kb_service
 from ...core.deps import require_role, current_ent
+from ...config import settings
 from ...db import audit, get_conn
 from ...response import AppError, ok
 from ...schemas import ChunkUpdateIn
@@ -38,14 +39,18 @@ def upload(files: List[UploadFile] = File(...),
            user: dict = Depends(require_role("admin")),
            background: BackgroundTasks = BackgroundTasks()):
     ent = current_ent(user)
+    if len(files) > settings.MAX_UPLOAD_FILES:   # 防止一次请求塞大量文件
+        raise AppError(1000, f"一次最多上传 {settings.MAX_UPLOAD_FILES} 个文件")
     cfg = _parse_params(params)               # 应用于本次上传的所有文件
     docs, first_task = [], ""
     for f in files:
         name = f.filename or "未命名"
         try:
-            info = kb_service.upload_file(name, f.file.read(), user["username"], cfg,
+            # 限额读取（不再整文件入内存）；大小/格式不合法 → 单文件拒绝，不影响其余
+            data = kb_service.read_upload(f)
+            info = kb_service.upload_file(name, data, user["username"], cfg,
                                           enterprise_id=ent)
-        except AppError as e:                      # 格式/大小不合法 → 单文件拒绝，不影响其余
+        except AppError as e:
             docs.append({"file_name": name, "status": "rejected", "message": e.message})
             continue
         if info.get("duplicate"):

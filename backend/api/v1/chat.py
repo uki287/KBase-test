@@ -21,6 +21,7 @@ from ...core import sensitive
 from ...core.deps import current_ent, get_current_user
 from ...core.llm_service import collect_chat, stream_chat
 from ...core.rag_service import doc_prompts, retrieve, top_k
+from ...core.redact import safe_error
 from ...core.security import decrypt_secret
 from ...db import active_llm, fetch_one, get_conn, get_support, log_sensitive_hit
 from ...response import AppError, ok
@@ -328,7 +329,10 @@ async def chat_message(sid: str, body: ChatMessageIn, user: dict = Depends(get_c
                         conn.commit()
                     finally:
                         conn.close()
-                yield _sse("error", {"code": 3003, "message": f"大模型调用失败：{str(e)[:160]}"})
+                # 终端客户可见的错误出口：服务端留完整原文，对外只回脱敏后的短文本
+                print(f"[chat] 大模型调用失败: {e!r}", flush=True)
+                yield _sse("error", {"code": 3003,
+                                     "message": f"大模型调用失败：{safe_error(e)}"})
                 return
         else:
             seg = [f"〔{c['doc_name']} · {str(c.get('section_path') or '').rsplit(' / ', 1)[-1]}〕{c['snippet']}"
@@ -456,7 +460,8 @@ async def rewrite_to_cs(body: RewriteIn, user: dict = Depends(get_current_user))
                                  row["model_name"] or "gpt-3.5-turbo",
                                  float(row["temperature"] or 0.3), messages)
     except Exception as e:
-        raise AppError(3003, f"话术生成失败：{str(e)[:120]}")
+        print(f"[chat] 话术生成失败: {e!r}", flush=True)     # 服务端留原文，对外脱敏
+        raise AppError(3003, f"话术生成失败：{safe_error(e)}")
     # 输出侧脱敏：话术同样可能带出敏感词
     out, masked = sensitive.mask(out.strip(), ent)
     for w in masked:

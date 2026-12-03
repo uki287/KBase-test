@@ -106,6 +106,21 @@ def _splitter_for(params: Optional[dict],
     )
 
 
+def read_upload(upload, max_bytes: Optional[int] = None) -> bytes:
+    """限额读取上传内容（批次 A）。
+
+    此前由路由层 `f.file.read()` 整文件读进内存，之后才判大小 —— 大文件/多变体
+    可把进程内存打满。改为：最多读 max_bytes+1 字节，超出即拒绝，绝不整文件入内存。
+    """
+    limit = max_bytes if max_bytes is not None else settings.MAX_FILE_SIZE_MB * 1024 * 1024
+    data = upload.file.read(limit + 1)
+    if data is None:
+        data = b""
+    if len(data) > limit:
+        raise AppError(2002, f"文件超过 {limit // (1024 * 1024)}MB 限制")
+    return data
+
+
 def upload_file(filename: str, data: bytes, username: str,
                 params: Optional[dict] = None,
                 enterprise_id: Optional[str] = None) -> Dict:

@@ -84,6 +84,25 @@ class AppError(Exception):
         super().__init__(self.message)
 
 
+def _safe_validation_errors(exc: RequestValidationError) -> list:
+    """参数校验错误摘要：剔除敏感字段的回显值（口令/密钥），其余输入截断。
+
+    此前直接把 `str(exc.errors())` 返回给调用方，会把提交的口令原文回显在响应里。
+    """
+    sensitive = {"password", "new_password", "old_password", "api_key", "secret_key", "token"}
+    out = []
+    for err in exc.errors():
+        loc = [str(x) for x in err.get("loc", ())]
+        item = {"loc": loc, "msg": err.get("msg", "invalid"), "type": err.get("type", "")}
+        field = loc[-1].lower() if loc else ""
+        if field in sensitive:
+            item["input"] = "<已隐藏>"
+        elif "input" in err:
+            item["input"] = str(err["input"])[:60]
+        out.append(item)
+    return out
+
+
 def register_handlers(app: FastAPI):
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError):
@@ -91,7 +110,8 @@ def register_handlers(app: FastAPI):
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
-        return JSONResponse(status_code=422, content=fail(1000, "参数校验失败", str(exc.errors())))
+        return JSONResponse(status_code=422,
+                            content=fail(1000, "参数校验失败", _safe_validation_errors(exc)))
 
     @app.exception_handler(StarletteHTTPException)
     async def _http_error(_: Request, exc: StarletteHTTPException):

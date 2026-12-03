@@ -11,8 +11,9 @@ from .core.constants import (DEFAULT_REJECT_RERANK_THRESHOLD,
 # ---------------- 鉴权 ----------------
 class RegisterIn(BaseModel):
     """公开注册入参：不接受角色与企业名，防止调用方自带 role 提权。"""
-    username: str
-    password: str
+    username: str = Field(..., min_length=2, max_length=32)
+    # 公开注册口令下限 8 位（与后台建用户一致的最小要求），避免空口令/弱口令账号
+    password: str = Field(..., min_length=8, max_length=128)
 
 
 class LoginIn(BaseModel):

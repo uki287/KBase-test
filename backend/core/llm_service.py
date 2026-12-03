@@ -84,6 +84,8 @@ def test_connection(api_base: str, api_key: str, model_name: str,
     except httpx.TimeoutException:
         return False, int((time.time() - t0) * 1000), 3003, "调用超时"
     except Exception as e:
+        # 连通性检测仅管理员可调（配置中心），此处保留上游原文（含地址/状态）以便排障；
+        # 面向终端客户/普通用户的出口另经 core/redact.safe_error 脱敏。
         return False, int((time.time() - t0) * 1000), 3003, str(e)[:200]
 
 
