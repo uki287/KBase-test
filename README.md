@@ -44,17 +44,70 @@ KBase 用 RAG 解决这个问题：把企业私有文档（pdf / docx / md / txt
 
 ---
 
-## 四、跑起来（最简）
+## 四、启动命令
+
+### 4.1 最简路径（依赖已装好）
 
 ```bash
-pip install -r env/requirements.txt          # 注意：文件名拼写就是 requirements
-cd frontend && npm install && cd ..
-cp 运维部署/.env.example backend/.env       # 至少改 BGE_*_PATH 与 SECRET_KEY
-python -m uvicorn backend.main:app --port 8000
-cd frontend && npm run dev                  # 打开 http://localhost:5173
+# 后端（工作目录 = 项目根）
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+
+# 前端（另开一个终端）
+cd frontend && npm run dev
 ```
 
-登录 `admin / admin123`（生产环境务必修改）。Windows 下改好 `start_all.bat` 顶部路径后可一键双击启动。
+打开 http://localhost:5173 ，登录 `admin / admin123`（生产环境务必修改）。**后端约需 20–60 秒预热 BGE 模型**，终端日志出现 `[startup] 检索模型预热完成` 后问答才可用。
+
+### 4.2 从零开始（首次部署）
+
+```bash
+# 1) 环境：Python 3.10 + Node 18+
+conda create -n KBase python=3.10 -y && conda activate KBase
+
+# 2) 依赖（工作目录 = 项目根）
+pip install -r env/requirements.txt
+cd frontend && npm install && cd ..
+
+# 3) 配置：至少改 BGE_MODEL_PATH / BGE_RERANK_PATH / SECRET_KEY
+cp 运维部署/.env.example backend/.env
+
+# 4) 准备知识库（二选一，缺库时问答会返回 3002「知识库未就绪」）
+#    ① 迁移现成库：把 data/kb_store.db 与 data/faiss.index 放进 data/
+#    ② 重新建库：解析 data/corpus + data/corpus_format + data/uploads 并向量化（耗时较长）
+python scripts/rebuild_kb.py --model-path "<BGE 权重目录>"   # 省略则用环境变量 BGE_MODEL_PATH
+
+# 5) 启动：同 4.1
+```
+
+### 4.3 Windows 一键启动
+
+- 双击项目根 `start_all.bat`：两个窗口分别启动后端 `8000` 与前端 `5173`。
+- **首次使用需把脚本顶部的 `PY` / `NODE` 改成本机实际路径**（默认指向作者机器）。
+- 停止：运行 `运维部署\stop.bat`（按端口结束进程），或直接关闭两个控制台窗口。
+- `运维部署\` 下另有 `start.bat`（等价启动脚本）与 `backup.bat`（备份）。
+
+### 4.4 自检与常用命令
+
+```bash
+curl http://127.0.0.1:8000/health     # {"code":0,"message":"ok","data":{"status":"up"}}
+```
+
+| 用途 | 命令 |
+|---|---|
+| 后端（开发热重载） | `python -m uvicorn backend.main:app --reload --port 8000` |
+| 接口文档（仅 `APP_ENV=dev`） | http://127.0.0.1:8000/docs |
+| 前端生产构建 | `cd frontend && npm run build`（产物在 `frontend/dist/`，`npm run preview` 可本地预览） |
+| 回归测试 | `python -m pytest -q`；未装 pytest 时用 `python -m unittest discover -s tests -t .` |
+
+### 4.5 启动失败排查
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `WinError 1455 page file too small` | 内存不足以加载 BGE 模型：关闭占内存程序，或调大 Windows 虚拟内存 |
+| 前端 5173 打不开 | 端口被占用，或未执行 `npm install`（缺 `node_modules`） |
+| 后端 8000 起不来 | 端口被占用：先运行 `运维部署\stop.bat` 再重试 |
+| 问答报 3002 | 知识库未就绪：缺 `data/kb_store.db` / `data/faiss.index`，见 4.2 第 4 步 |
+| 大模型调用失败 | 配置中心 → 模型配置 未填齐 `api_base` / `api_key` / `model_name` |
 
 ---
 
