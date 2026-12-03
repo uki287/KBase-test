@@ -4,7 +4,7 @@ import { api, auth, chatStream } from '../api.js'
 import { useSession } from '../contexts/SessionContext.jsx'
 import AnswerBlock from '../components/AnswerBlock.jsx'
 
-const STAGE_TEXT = { rewriting: '理解问题中…', retrieving: '检索知识库…' }
+const STAGE_TEXT = { retrieving: '检索知识库…' }
 
 /* 会话回放归一化（V6.16 修复）
    后端落库/回放接口返回 role='assistant'，前端本地推送用 role='ai'；
@@ -140,7 +140,7 @@ export default function Chat() {
   const send = async (preset) => {
     const q = (preset ?? input).trim()
     if (!q || busy || !sid) return
-    setInput(''); setBusy(true); setStage('rewriting')
+    setInput(''); setBusy(true); setStage('retrieving')
     setOrphan('none')
     localStreaming.current = true
     push({ role: 'user', content: q })

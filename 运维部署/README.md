@@ -78,7 +78,7 @@ WantedBy=multi-user.target
 
 ## 五、三个易踩的坑
 
-1. **依赖文件名是 `env/requestment.txt`**（拼写如此，非 requirements.txt）。
+1. **依赖文件名是 `env/requirements.txt`**（不是 `requirements-dev.txt`，也不是旧的误拼写法）。
 2. **反代必须 `proxy_buffering off`**，否则 SSE 流式问答会被缓冲。
 3. **换机必改**：`start.bat` 的 `PY`/`NODE` 绝对路径、`.env` 的模型路径、数据库路径。
 

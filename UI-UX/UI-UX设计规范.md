@@ -1,6 +1,6 @@
 # 企业知识库智能客服 Web 应用 — UI/UX 设计规范
 
-> 版本：V1.1.0 ｜ 依据：PRD V1.3.0 ｜ 配色：浅紫（Lavender / Violet）｜ 技术栈：React + TailwindCSS + Ant Design
+> 版本：V1.1.0 ｜ 依据：PRD V1.3.0 ｜ 配色：浅紫（Lavender / Violet）｜ 技术栈：React 18（JavaScript，非 TS）+ 手写 CSS（`src/ui.css`，零组件库）
 > 本文档定义全局设计系统、信息架构、页面规范与组件规范，作为前端实现与评审的统一标准。原型图仅提供布局骨架，本规范按 PRD **六大模块**（含操作审计）补全到全部核心页面（共 9 个路由）。
 
 ---
@@ -45,7 +45,7 @@
 - Logo：紫调线性图标 + 产品名「智答 KB」；主色 `--brand-600`。
 
 ### 1.5 组件库
-- 复用 **Ant Design** 基础组件（Button / Input / Table / Modal / Tabs / Progress / Message），以 Tailwind 覆写主题色为浅紫。
+- **不使用第三方组件库**：实际为手写 CSS 类（`.btn` / `.input` / `.card` / `.tab` / `.field` / `.hint` 等，见 `frontend/src/ui.css`），按本规范色板/圆角/阴影自行实现，不引入 AntD、Tailwind 等额外依赖。
 - 全局禁止 emoji 图标、保证 hover 不位移、过渡 150–300ms。
 
 ### 1.6 视觉原则：简洁美观、克制用图

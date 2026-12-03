@@ -5,7 +5,7 @@
 | 文档名称 | 企业知识库智能客服 Web 应用 — 产品需求文档（PRD） |
 | 版本 | V1.3.0 |
 | 创建日期 | 2026-09-07 |
-| 状态 | 草稿（待评审） |
+| 状态 | 草稿（M1 冻结评审未执行，正文按现状保留为设计基线） |
 | 依据 | 《企业知识库智能客服项目任务书 V1.0.0》第一~六章 |
 | 配套文档 | 任务流程 V1.0.0、UI/UX 设计文档、数据库设计文档、API 接口文档、测试报告、部署运维手册 |
 
@@ -182,7 +182,7 @@
 
 ### 5.5 依赖与环境锁定（可复现安装，Py3.12）
 - 开发语言锁定 **Python 3.12**（以 `.python-version` 钉死版本）。
-- 采用 `pip-tools`（`pip-compile` 由 `requestment.in` 生成锁定版 `requestment.txt`）或 `uv` 生成锁文件，保证依赖可复现安装。
+- 采用 `pip-tools`（`pip-compile` 由 `requirements.in` 生成锁定版 `requirements.txt`）或 `uv` 生成锁文件，保证依赖可复现安装。
 - 重型 PDF 解析器（marker/docling/mineru）若后续引入，置于独立 optional extra / 独立 venv，避免其自带 torch 破坏主环境锁定。
 
 ### 5.6 用户界面与交互设计原则
