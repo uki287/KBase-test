@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { auth } from './api.js'
 import Login from './pages/Login.jsx'
@@ -16,6 +16,19 @@ const MENU = [
   { to: '/admin',  ic: '📊', label: '管理后台', roles: ['admin', 'cs'] },
 ]
 
+/* 对话页左栏宽度：默认 240px，可拖拉；下限 180px（保证会话项两行标题可读），
+   上限为【页面宽度的 1/5】——避免会话栏把正文挤窄（V6.18）。
+   宽度记入 localStorage，下次进入沿用。 */
+const ASIDE_DEFAULT = 240
+const ASIDE_MIN = 180
+const ASIDE_W_KEY = 'kb_aside_w'
+
+const asideMaxW = () => {
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280
+  return Math.max(ASIDE_MIN, Math.round(vw / 5))
+}
+const clampAsideW = (w) => Math.min(asideMaxW(), Math.max(ASIDE_MIN, Math.round(w || ASIDE_DEFAULT)))
+
 function Shell() {
   const u = auth.user
   const loc = useLocation()
@@ -28,10 +41,61 @@ function Shell() {
     if (saved === '0') return false
     return window.innerWidth >= 1280
   })
+  /* V6.18 左栏宽度（拖拉调整） */
+  const [asideW, setAsideW] = useState(() => clampAsideW(Number(localStorage.getItem(ASIDE_W_KEY))))
+  const [dragging, setDragging] = useState(false)
+  const drag = useRef(null)
   const toggleAside = () => setAsideOpen((v) => {
     localStorage.setItem('kb_aside', v ? '0' : '1')
     return !v
   })
+
+  // 视口变化 → 重新夹取（"页面 1/5"这一上限随窗口宽度变化）
+  useEffect(() => {
+    const onResize = () => setAsideW((w) => clampAsideW(w))
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  useEffect(() => { localStorage.setItem(ASIDE_W_KEY, String(asideW)) }, [asideW])
+  // 拖动期间整页保持 col-resize 且禁止选中文字，避免拖过正文时蓝屏选词
+  useEffect(() => {
+    document.body.classList.toggle('aside-resizing', dragging)
+    return () => document.body.classList.remove('aside-resizing')
+  }, [dragging])
+
+  const beginDrag = (e) => {
+    if (e.button !== 0) return
+    e.preventDefault()
+    drag.current = { x: e.clientX, base: asideW }
+    setDragging(true)
+    // 指针捕获：拖出拖拉条范围也持续收到 move（合成事件无活动指针，需容错）
+    try { e.currentTarget.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
+  }
+  const moveDrag = (e) => {
+    const d = drag.current
+    if (!d) return
+    d.x2 = e.clientX
+    if (d.raf) return                       // 每帧最多更新一次：跟手且不产生多余渲染
+    d.raf = requestAnimationFrame(() => {
+      d.raf = 0
+      setAsideW(clampAsideW(d.base + (d.x2 - d.x)))
+    })
+  }
+  const endDrag = (e) => {
+    const d = drag.current
+    if (!d) return
+    if (d.raf) cancelAnimationFrame(d.raf)
+    drag.current = null
+    setDragging(false)
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId) } catch { /* 已释放则忽略 */ }
+  }
+  const onSplitterKey = (e) => {
+    const step = e.shiftKey ? 40 : 12
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setAsideW((w) => clampAsideW(w - step)) }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setAsideW((w) => clampAsideW(w + step)) }
+    else if (e.key === 'Home') { e.preventDefault(); setAsideW(clampAsideW(ASIDE_DEFAULT)) }
+  }
+
   const logout = () => { auth.clear(); location.hash = '#/login' }
   return (
     <SessionProvider>
@@ -55,7 +119,26 @@ function Shell() {
         <div className="app-body">
           {/* 对话页左栏（会话列表）；其它页不渲染。折叠状态由顶栏「☰」控制 */}
           {onChat && asideOpen && (
-            <aside className="app-aside"><SessionList onCollapse={toggleAside} /></aside>
+            <>
+              <aside className="app-aside" style={{ width: asideW }}>
+                <SessionList onCollapse={toggleAside} />
+              </aside>
+              {/* 拖拉条：左右各压 4px 热区（负外边距不占布局宽度 → 拖动时正文不抖） */}
+              <div
+                className={'aside-splitter' + (dragging ? ' dragging' : '')}
+                role="separator" aria-orientation="vertical" tabIndex={0}
+                aria-label="拖动调整会话栏宽度" aria-valuenow={asideW}
+                aria-valuemin={ASIDE_MIN} aria-valuemax={asideMaxW()}
+                title={`按住拖动调整宽度（最大为页面的 1/5 = ${asideMaxW()}px，双击恢复 ${ASIDE_DEFAULT}px）`}
+                onPointerDown={beginDrag} onPointerMove={moveDrag}
+                onPointerUp={endDrag} onPointerCancel={endDrag}
+                onLostPointerCapture={endDrag}
+                onDoubleClick={() => setAsideW(clampAsideW(ASIDE_DEFAULT))}
+                onKeyDown={onSplitterKey}
+              >
+                {dragging && <span className="split-tip">{asideW}px ／ 上限 {asideMaxW()}px</span>}
+              </div>
+            </>
           )}
           <main className={'app-main' + (onChat ? ' spotlight-main' : '') + (onChat && asideOpen ? ' aside-open' : '')}>
             <Outlet context={{ asideOpen, toggleAside }} />

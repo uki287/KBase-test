@@ -36,8 +36,9 @@ button { font: inherit; cursor: pointer; }
 .topmenu a.active { background: var(--brand); color: #fff; font-weight: 600; }
 .topbar .who { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 10px; }
 .app-body { flex: 1; display: flex; min-height: 0; }
-.app-aside { width: 240px; flex: none; background: #fff; border-right: 1px solid var(--line);
-  display: flex; flex-direction: column; padding: 14px 10px; min-height: 0; }
+.app-aside { width: 240px; flex: none; background: #fff; border-right: 0;
+  display: flex; flex-direction: column; padding: 14px 10px; min-height: 0;
+  transition: width .14s ease; }
 .app-main { flex: 1; min-width: 0; overflow: auto; padding: 22px 24px; }
 .page-h { display: flex; align-items: center; justify-content: space-between; margin: 0 0 16px; }
 .page-h h2 { margin: 0; font-size: 20px; }
@@ -330,6 +331,23 @@ textarea.area:focus { outline: 2px solid var(--brand-50); border-color: var(--br
   .topic-wall { column-count: 1; }
   .chat-head { flex-wrap: wrap; }
 }
+
+/* ---------- 对话页左栏拖拉条（V6.18）----------
+   放在 aside 与 main 之间：左右各压 4px 热区（负外边距不占布局宽度 → 拖动时正文不抖）。
+   分隔线由它来画（aside 去掉右边框），静止细灰线、hover / 聚焦 / 拖动时变品牌色并加宽。 */
+.aside-splitter { flex: none; width: 9px; margin: 0 -4px; position: relative; z-index: 6;
+  cursor: col-resize; touch-action: none; outline: none; transition: background .15s; }
+.aside-splitter::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px;
+  background: var(--line); transition: background .15s, width .15s; }
+.aside-splitter:hover, .aside-splitter.dragging { background: var(--brand-50); }
+.aside-splitter:hover::after, .aside-splitter:focus-visible::after,
+.aside-splitter.dragging::after { background: var(--brand); width: 2px; }
+.split-tip { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); white-space: nowrap;
+  background: #232338; color: #fff; font-size: 11px; line-height: 1.4; padding: 3px 8px;
+  border-radius: 6px; box-shadow: 0 4px 12px rgba(35, 35, 56, .2); pointer-events: none; }
+/* 拖动期间：整页保持 col-resize、禁止选中，并关掉宽度过渡（避免每帧过渡造成"拖不动"的黏滞感） */
+body.aside-resizing { cursor: col-resize; user-select: none; }
+body.aside-resizing .app-aside { transition: none; }
 
 /* ---------- 对话页左栏：会话列表（V6.17）----------
    每项两行：标题 + 最后一条提问摘要；按 今天/昨天/更早 分组 */
