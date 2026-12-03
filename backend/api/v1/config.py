@@ -8,9 +8,10 @@ LLM 多模型：config_llm 每企业多行（一行=一个模型），is_active 
 """
 from __future__ import annotations
 
+import json
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from ...config import settings
 from ...db import (active_llm, audit, create_llm, delete_llm, get_conn,
@@ -20,7 +21,7 @@ from ...db import (active_llm, audit, create_llm, delete_llm, get_conn,
                    delete_sensitive_word)
 from ...core import sensitive
 from ...core.constants import DEFAULT_REJECT_RERANK_THRESHOLD
-from ...core.deps import get_current_user, require_role, current_ent
+from ...core.deps import get_current_user, require_role, current_ent, client_ip
 from ...core.llm_service import test_connection
 from ...core.security import decrypt_secret, encrypt_secret, mask_secret
 from ...response import AppError, ok
@@ -30,7 +31,9 @@ from ...schemas import (LLMProfileIn, RetrievalConfigIn, RetrievalConfigOut,
 
 router = APIRouter(prefix="/config", tags=["config"])
 _ADMIN = Depends(require_role("admin"))
-_OP = Depends(require_role("admin", "cs"))    # LLM 共享配置：客服(cs)/管理员维护，全员使用
+# 配置类接口一律管理员：PRD §2.2 权限矩阵里「LLM 模型配置 / 知识库配置 / 知识条目查看 /
+# 对话记录查看」客服均为 ✗，客服只保留只读统计（/stats/*）。
+_OP = _ADMIN
 _LOGIN = Depends(get_current_user)
 
 
@@ -96,19 +99,23 @@ def list_llm_profiles(user: dict = _OP):
 
 
 @router.post("/llm", response_model=None)
-def create_profile(body: LLMProfileIn, user: dict = _OP):
-    """新增共享模型（客服/管理员维护，供客服与终端用户共用）；共享池首个自动激活。"""
+def create_profile(body: LLMProfileIn, user: dict = _OP,
+                   request: Request = None):
+    """新增共享模型（管理员维护，供客服与终端用户共用）；共享池首个自动激活。"""
     ent = current_ent(user)
+    ip = client_ip(request)
     key_enc = encrypt_secret(body.api_key) if body.api_key else ""
     pid = create_llm(ent, body.name, body.api_base, key_enc,
                      body.model_name, body.temperature, user["username"], user_id=None)
-    audit(get_conn(), ent, user["username"], "config_llm", str(pid), "create")
+    audit(get_conn(), ent, user["username"], "config_llm", str(pid), "create", ip=ip)
     return ok(_pub(get_llm(pid, ent)))
 
 
 @router.put("/llm/{cid}", response_model=None)
-def update_profile(cid: int, body: LLMProfileIn, user: dict = _OP):
+def update_profile(cid: int, body: LLMProfileIn, user: dict = _OP,
+                   request: Request = None):
     ent = current_ent(user)
+    ip = client_ip(request)
     row = _shared_row(cid, ent)
     fields = {"name": body.name or row["name"], "api_base": body.api_base,
               "model_name": body.model_name, "temperature": body.temperature}
@@ -119,17 +126,18 @@ def update_profile(cid: int, body: LLMProfileIn, user: dict = _OP):
     update_llm(cid, ent, fields, user["username"])
     audit(get_conn(), ent, user["username"], "config_llm", str(cid), "update",
           before=str({k: row[k] for k in ("name", "api_base", "model_name", "temperature") if k in row.keys()}),
-          after=str({k: fields.get(k) for k in fields}))
+          after=str({k: fields.get(k) for k in fields}), ip=ip)
     return ok(_pub(get_llm(cid, ent)))
 
 
 @router.delete("/llm/{cid}", response_model=None)
-def delete_profile(cid: int, user: dict = _OP):
+def delete_profile(cid: int, user: dict = _OP, request: Request = None):
     ent = current_ent(user)
+    ip = client_ip(request)
     _shared_row(cid, ent)
     if not delete_llm(cid, ent):
         raise AppError(1006, "模型配置不存在")
-    audit(get_conn(), ent, user["username"], "config_llm", str(cid), "delete")
+    audit(get_conn(), ent, user["username"], "config_llm", str(cid), "delete", ip=ip)
     return ok(message="已删除")
 
 
@@ -189,8 +197,10 @@ def get_retrieval(user: dict = _ADMIN):
 
 
 @router.put("/retrieval", response_model=None)
-def put_retrieval(body: RetrievalConfigIn, user: dict = _ADMIN):
+def put_retrieval(body: RetrievalConfigIn, user: dict = _ADMIN,
+                  request: Request = None):
     ent = current_ent(user)
+    ip = client_ip(request)
     conn = get_conn()
     try:
         old = conn.execute("SELECT * FROM config_retrieval WHERE enterprise_id=?",
@@ -199,7 +209,7 @@ def put_retrieval(body: RetrievalConfigIn, user: dict = _ADMIN):
         new = upsert_config(conn, "config_retrieval", ent, fields, user["username"])
         audit(conn, ent, user["username"], "config_retrieval", "1", "update",
               before=str({k: old[k] for k in fields}),
-              after=str({k: new[k] for k in fields}))
+              after=str({k: new[k] for k in fields}), ip=ip)
     finally:
         conn.close()
     return ok(RetrievalConfigOut(**fields).model_dump())
@@ -215,9 +225,11 @@ def get_support_cfg(user: dict = _LOGIN):
 
 
 @router.put("/support", response_model=None)
-def put_support_cfg(body: SupportConfigIn, user: dict = _ADMIN):
+def put_support_cfg(body: SupportConfigIn, user: dict = _ADMIN,
+                    request: Request = None):
     """保存转人工与拒答文案（仅管理员）。即时生效；留空表示使用默认回落。"""
     ent = current_ent(user)
+    ip = client_ip(request)
     conn = get_conn()
     try:
         old = get_support(ent)
@@ -228,7 +240,7 @@ def put_support_cfg(body: SupportConfigIn, user: dict = _ADMIN):
         upsert_config(conn, "config_support", ent, fields, user["username"])
         audit(conn, ent, user["username"], "config_support", "1", "update",
               before=str({k: old.get(k) for k in fields}),
-              after=str(fields))
+              after=str(fields), ip=ip)
     finally:
         conn.close()
     return ok(SupportConfigOut(**get_support(ent)).model_dump(), message="已保存并即时生效")
@@ -256,9 +268,11 @@ def list_sensitive(_: dict = _OP):
 
 
 @router.post("/sensitive", response_model=None)
-def add_sensitive(body: SensitiveWordIn, user: dict = _ADMIN):
+def add_sensitive(body: SensitiveWordIn, user: dict = _ADMIN,
+                  request: Request = None):
     """新增企业自定义敏感词（同企业唯一）。短词（≤2字）需显式 allow_short 才生效。"""
     ent = current_ent(user)
+    ip = client_ip(request)
     word = (body.word or "").strip()
     if not word:
         raise AppError(1000, "敏感词不能为空")
@@ -270,14 +284,19 @@ def add_sensitive(body: SensitiveWordIn, user: dict = _ADMIN):
             raise AppError(1000, f"敏感词「{word}」已存在")
         raise
     sensitive.invalidate(ent)          # 秒级生效
+    audit(get_conn(), ent, user["username"], "sensitive_word", str(wid), "create",
+          after=json.dumps({"word": word, "allow_short": bool(body.allow_short),
+                            "note": body.note}, ensure_ascii=False), ip=ip)
     return ok({"id": wid, "word": word, "enabled": True,
                "allow_short": bool(body.allow_short), "note": body.note})
 
 
 @router.put("/sensitive/{wid}", response_model=None)
-def update_sensitive(wid: int, body: SensitiveWordUpdateIn, user: dict = _ADMIN):
+def update_sensitive(wid: int, body: SensitiveWordUpdateIn, user: dict = _ADMIN,
+                     request: Request = None):
     """更新某个敏感词（仅同企业）：启用/停用、短词豁免、备注。"""
     ent = current_ent(user)
+    ip = client_ip(request)
     fields = {}
     if body.enabled is not None:
         fields["enabled"] = 1 if body.enabled else 0
@@ -290,14 +309,18 @@ def update_sensitive(wid: int, body: SensitiveWordUpdateIn, user: dict = _ADMIN)
     if not update_sensitive_word(wid, ent, fields):
         raise AppError(1006, "敏感词不存在")
     sensitive.invalidate(ent)          # 秒级生效
+    audit(get_conn(), ent, user["username"], "sensitive_word", str(wid), "update",
+          before="", after=json.dumps(fields, ensure_ascii=False), ip=ip)
     return ok(message="已更新")
 
 
 @router.delete("/sensitive/{wid}", response_model=None)
-def remove_sensitive(wid: int, user: dict = _ADMIN):
+def remove_sensitive(wid: int, user: dict = _ADMIN, request: Request = None):
     """删除企业自定义敏感词（仅同企业）。"""
     ent = current_ent(user)
+    ip = client_ip(request)
     if not delete_sensitive_word(wid, ent):
         raise AppError(1006, "敏感词不存在")
     sensitive.invalidate(ent)          # 秒级生效
+    audit(get_conn(), ent, user["username"], "sensitive_word", str(wid), "delete", ip=ip)
     return ok(message="已删除")

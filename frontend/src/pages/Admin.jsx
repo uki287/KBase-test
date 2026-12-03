@@ -3,10 +3,12 @@ import { api, auth } from '../api.js'
 
 export default function Admin() {
   const isAdmin = auth.role === 'admin'
-  const tabs = [
-    ['stats', '数据统计'], ['ops', '运营看板'], ['debug', '命中测试'], ['logs', '问答日志'],
-    ...(isAdmin ? [['users', '用户管理'], ['audit', '操作日志']] : []),
-  ]
+  // PRD §2.2：客服「仅看统计」——只保留只读的数据统计与运营看板，
+  // 命中测试/问答日志/用户管理/操作日志一律管理员可见
+  const tabs = isAdmin
+    ? [['stats', '数据统计'], ['ops', '运营看板'], ['debug', '命中测试'], ['logs', '问答日志'],
+       ['users', '用户管理'], ['audit', '操作日志']]
+    : [['stats', '数据统计'], ['ops', '运营看板']]
   const [tab, setTab] = useState(tabs[0][0])
   const [debugQ, setDebugQ] = useState('')
   return (
@@ -18,7 +20,7 @@ export default function Admin() {
         ))}
       </div>
       {tab === 'stats' ? <StatsTab />
-        : tab === 'ops' ? <OpsTab onRepro={(q) => { setDebugQ(q); setTab('debug') }} />
+        : tab === 'ops' ? <OpsTab onRepro={isAdmin ? (q) => { setDebugQ(q); setTab('debug') } : null} />
           : tab === 'debug' ? <DebugTab initQ={debugQ} />
             : tab === 'logs' ? <LogsTab />
               : tab === 'audit' ? <AuditTab />
@@ -428,10 +430,12 @@ function LogsTab() {
 const AUDIT_OBJ = {
   document: '文档', chunk: '知识块', config_llm: '模型配置',
   config_retrieval: '检索参数', config_support: '客服与转人工',
+  sensitive_word: '敏感词库', user: '用户',
 }
 const AUDIT_ACT = {
   upload: '上传', create: '新建', update: '修改', delete: '删除',
-  rebuild: '重建', retry: '重试',
+  rebuild: '重建', retry: '重试', login: '登录', logout: '登出',
+  login_failed: '登录失败',
 }
 
 function AuditTab() {
@@ -491,7 +495,7 @@ function AuditTab() {
       </div>
       <div className="card" style={{ padding: 0, marginTop: 8 }}>
         <table className="table">
-          <thead><tr><th>时间</th><th>操作人</th><th>对象</th><th>动作</th><th>变更</th></tr></thead>
+          <thead><tr><th>时间</th><th>操作人</th><th>对象</th><th>动作</th><th>变更</th><th>IP</th></tr></thead>
           <tbody>
             {items.map((it) => (
               <tr key={it.id}>
@@ -500,9 +504,10 @@ function AuditTab() {
                 <td>{AUDIT_OBJ[it.table_name] || it.table_name}{it.record_id ? ' #' + it.record_id : ''}</td>
                 <td>{AUDIT_ACT[it.action] || it.action}</td>
                 <td className="hint" style={{ maxWidth: 420 }}>{fmtChange(it.before, it.after)}</td>
+                <td className="hint" style={{ whiteSpace: 'nowrap' }}>{it.ip || '—'}</td>
               </tr>
             ))}
-            {!items.length && <tr><td colSpan={5} className="empty">暂无操作记录</td></tr>}
+            {!items.length && <tr><td colSpan={6} className="empty">暂无操作记录</td></tr>}
           </tbody>
         </table>
       </div>

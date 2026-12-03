@@ -80,6 +80,7 @@ export default function Chat() {
   /* 未完成轮次的状态：none=无 | polling=正在补拉 | gaveup=已放弃（显示终态+重新生成） */
   const [orphan, setOrphan] = useState('none')
   const canOps = ['admin', 'cs'].includes(auth.role)      // 角色分层：运营类操作仅客服/管理员
+  const isAdmin = auth.role === 'admin'                  // 模型档位切换属配置管理，仅管理员
   const endRef = useRef(null)
   const blockRefs = useRef([])
   const tipTimer = useRef(null)
@@ -273,14 +274,15 @@ export default function Chat() {
             {models.length > 0 && (
               <span className="row" style={{ gap: 6 }}>
                 <span className="hint">模型：</span>
-                {canOps
+                {isAdmin
                   ? <select className="select" style={{ width: 'auto', padding: '3px 8px' }}
-                      value={active?.id || ''} onChange={switchModel}>
+                      value={active?.id || ''} onChange={switchModel}
+                      title="仅管理员可切换模型档位">
                       {models.map((m) => (
                         <option key={m.id} value={m.id}>{m.name}{m.is_active ? ' ✓' : ''}</option>
                       ))}
                     </select>
-                  : <span className="badge-pill">{active?.name || '默认'}</span>}
+                  : <span className="badge-pill" title="模型档位由管理员维护">{active?.name || '默认'}</span>}
               </span>
             )}
           </div>

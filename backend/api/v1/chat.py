@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from ...config import settings
 from ...core import sensitive
-from ...core.deps import current_ent, get_current_user
+from ...core.deps import current_ent, get_current_user, require_role
 from ...core.llm_service import collect_chat, stream_chat
 from ...core.rag_service import doc_prompts, retrieve, top_k
 from ...core.redact import safe_error
@@ -438,8 +438,11 @@ def hotline(user: dict = Depends(get_current_user)):
 
 
 @router.post("/rewrite", response_model=None)
-async def rewrite_to_cs(body: RewriteIn, user: dict = Depends(get_current_user)):
-    """把知识库答案改写为可直接发给客户的【客服话术】（需已配置大模型）。"""
+async def rewrite_to_cs(body: RewriteIn, user: dict = Depends(require_role("admin", "cs"))):
+    """把知识库答案改写为可直接发给客户的【客服话术】（需已配置大模型）。
+
+    权限：运营类操作，仅管理员/客服可用（PRD §2.2），终端客户不可调用（否则白耗大模型额度）。
+    """
     text = (body.text or "").strip()
     if not text:
         raise AppError(1000, "内容为空")

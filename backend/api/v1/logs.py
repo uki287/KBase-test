@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -25,7 +26,9 @@ from ...db import get_conn
 from ...response import ok
 
 router = APIRouter(prefix="/logs", tags=["logs"])
-_READONLY = require_role("admin", "cs")
+# PRD §2.2：客服 ✗ 对话记录查看（客服仅保留只读统计，见 /stats/*）。
+# 操作审计（/logs/audit）本来就是仅管理员，见下方 _ADMIN。
+_READONLY = require_role("admin")
 
 
 def _collect(start: Optional[str], end: Optional[str],
@@ -154,11 +157,13 @@ def qa_export(start: Optional[str] = None, end: Optional[str] = None,
             {1: "赞", -1: "踩"}.get(p["rating"], ""),
         ])
     csv_data = "\ufeff" + buf.getvalue()      # BOM → Excel 不乱码
+    # 文件名只取日期字符，避免把任意查询参数写进响应头
+    safe_name = re.sub(r"[^A-Za-z0-9_\-]", "_", (start or "all").strip())
     return Response(
         content=csv_data,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition":
-                 'attachment; filename="qa_logs_%s.csv"' % (start or "all")})
+                 f'attachment; filename="qa_logs_{safe_name}.csv"'})
 
 
 # ---------------- 操作审计（audit_log，仅管理员）----------------
@@ -221,13 +226,14 @@ def audit_logs(actor: str = "", table_name: str = "", action: str = "",
                              params).fetchone()[0]
         rows = conn.execute(
             f"SELECT id, created_at, actor, table_name, record_id, action, "
-            f"before_val, after_val FROM audit_log WHERE {cond} "
+            f"before_val, after_val, ip FROM audit_log WHERE {cond} "
             f"ORDER BY id DESC LIMIT ? OFFSET ?",
             params + [size, (page - 1) * size]).fetchall()
     finally:
         conn.close()
     items = [{"id": r["id"], "created_at": r["created_at"], "actor": r["actor"],
               "table_name": r["table_name"], "record_id": r["record_id"],
-              "action": r["action"], "before": r["before_val"], "after": r["after_val"]}
+              "action": r["action"], "before": r["before_val"], "after": r["after_val"],
+              "ip": r["ip"] or ""}
              for r in rows]
     return ok({"total": total, "page": page, "size": size, "items": items})

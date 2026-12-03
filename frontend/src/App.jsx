@@ -11,8 +11,9 @@ import { SessionProvider } from './contexts/SessionContext.jsx'
 
 const MENU = [
   { to: '/chat', ic: '💬', label: '智能问答', roles: ['admin', 'cs', 'customer'] },
-  { to: '/kb',   ic: '📚', label: '知识库',   roles: ['admin', 'cs'] },
-  { to: '/config', ic: '⚙️', label: '配置中心', roles: ['admin', 'cs'] },
+  // 知识库（文档/知识块）与配置中心按 PRD §2.2 权限矩阵，仅管理员可见
+  { to: '/kb',   ic: '📚', label: '知识库',   roles: ['admin'] },
+  { to: '/config', ic: '⚙️', label: '配置中心', roles: ['admin'] },
   { to: '/admin',  ic: '📊', label: '管理后台', roles: ['admin', 'cs'] },
 ]
 
@@ -179,8 +180,8 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route element={<RequireAuth />}>
         <Route path="/chat" element={<RoleGuard roles={MENU[0].roles}><Chat /></RoleGuard>} />
-        <Route path="/kb" element={<RoleGuard roles={['admin', 'cs']}><Kb /></RoleGuard>} />
-        <Route path="/config" element={<RoleGuard roles={['admin', 'cs']}><Config /></RoleGuard>} />
+        <Route path="/kb" element={<RoleGuard roles={['admin']}><Kb /></RoleGuard>} />
+        <Route path="/config" element={<RoleGuard roles={['admin']}><Config /></RoleGuard>} />
         <Route path="/admin" element={<RoleGuard roles={['admin', 'cs']}><Admin /></RoleGuard>} />
       </Route>
       <Route path="*" element={<Navigate to="/chat" replace />} />

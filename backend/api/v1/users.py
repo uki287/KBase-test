@@ -5,11 +5,13 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+import json
 
-from ...core.deps import current_ent, require_role
+from fastapi import APIRouter, Depends, Query, Request
+
+from ...core.deps import current_ent, require_role, client_ip
 from ...core.security import hash_password
-from ...db import fetch_one, get_conn
+from ...db import audit, fetch_one, get_conn
 from ...response import AppError, ok
 from ...schemas import UserCreateIn, UserUpdateIn
 
@@ -65,10 +67,12 @@ def list_users(keyword: str = "", role: str = "", status: str = "",
 
 
 @router.post("", response_model=None)
-def create_user(body: UserCreateIn, user: dict = Depends(require_role("admin"))):
+def create_user(body: UserCreateIn, user: dict = Depends(require_role("admin")),
+                request: Request = None):
     if body.role not in ROLES:
         raise AppError(1000, f"非法角色: {body.role}")
     ent = current_ent(user)
+    ip = client_ip(request)
     conn = get_conn()
     try:
         if fetch_one(conn, "SELECT 1 FROM user WHERE username=?", (body.username,)):
@@ -79,18 +83,22 @@ def create_user(body: UserCreateIn, user: dict = Depends(require_role("admin")))
         conn.commit()
         row = fetch_one(conn, "SELECT id,username,role,status,created_at FROM user "
                               "WHERE username=?", (body.username,))
+        audit(conn, ent, user["username"], "user", str(row["id"]), "create",
+              after=json.dumps({"role": row["role"]}, ensure_ascii=False), ip=ip)
     finally:
         conn.close()
     return ok(_pub(row))
 
 
 @router.put("/{uid}", response_model=None)
-def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(require_role("admin"))):
+def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(require_role("admin")),
+                request: Request = None):
     if body.role is not None and body.role not in ROLES:
         raise AppError(1000, f"非法角色: {body.role}")
     if body.status is not None and body.status not in VALID_STATUS:
         raise AppError(1000, f"非法状态: {body.status}")
     ent = current_ent(user)
+    ip = client_ip(request)
     conn = get_conn()
     try:
         row = _find(conn, uid, ent)
@@ -106,19 +114,26 @@ def update_user(uid: int, body: UserUpdateIn, user: dict = Depends(require_role(
                 sets.append(f"{col}=?")
                 params.append(val)
         if sets:
+            before = {"role": row["role"], "status": row["status"]}
             conn.execute(f"UPDATE user SET {','.join(sets)} WHERE id=? AND enterprise_id=?",
                          params + [uid, ent])
             conn.commit()
             row = fetch_one(conn, "SELECT id,username,role,status,created_at FROM user "
                                   "WHERE id=? AND enterprise_id=?", (uid, ent))
+            audit(conn, ent, user["username"], "user", str(uid), "update",
+                  before=json.dumps(before, ensure_ascii=False),
+                  after=json.dumps({"role": row["role"], "status": row["status"]},
+                                   ensure_ascii=False), ip=ip)
     finally:
         conn.close()
     return ok(_pub(row))
 
 
 @router.delete("/{uid}", response_model=None)
-def delete_user(uid: int, user: dict = Depends(require_role("admin"))):
+def delete_user(uid: int, user: dict = Depends(require_role("admin")),
+                request: Request = None):
     ent = current_ent(user)
+    ip = client_ip(request)
     conn = get_conn()
     try:
         row = _find(conn, uid, ent)
@@ -128,6 +143,9 @@ def delete_user(uid: int, user: dict = Depends(require_role("admin"))):
             raise AppError(1002, "至少保留一名启用中的企业管理员")
         conn.execute("DELETE FROM user WHERE id=? AND enterprise_id=?", (uid, ent))
         conn.commit()
+        audit(conn, ent, user["username"], "user", str(uid), "delete",
+              before=json.dumps({"username": row["username"], "role": row["role"]},
+                                ensure_ascii=False), ip=ip)
     finally:
         conn.close()
     return ok(message="已删除")

@@ -125,6 +125,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 enterprise_id TEXT, actor TEXT, table_name TEXT,
                 record_id TEXT, action TEXT, before_val TEXT, after_val TEXT,
+                ip TEXT DEFAULT '',
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
             -- 敏感词：企业自定义词表（基线词库为只读文件，不入库）
@@ -165,6 +166,8 @@ def _ensure_extra_columns(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE message ADD COLUMN answer_mode TEXT",
                 "ALTER TABLE message ADD COLUMN model_name TEXT",
                 "ALTER TABLE session ADD COLUMN context_reset_at TIMESTAMP",
+                # 操作审计补 IP（批次 B：PRD 验收要求审计记录含 IP）
+                "ALTER TABLE audit_log ADD COLUMN ip TEXT DEFAULT ''",
                 # 拒答闸门第二判据（2026-09-10 全量 108 条校准：vec<0.475 且 rerank<0.505）
                 f"ALTER TABLE config_retrieval ADD COLUMN reject_rerank_threshold "
                 f"REAL DEFAULT {DEFAULT_REJECT_RERANK_THRESHOLD}"):
@@ -295,10 +298,16 @@ def get_support(ent: str = settings.ENTERPRISE_ID) -> Dict:
 
 
 def audit(conn: sqlite3.Connection, enterprise_id: str, actor: str, table: str,
-          record_id: str, action: str, before: str = "", after: str = ""):
+          record_id: str, action: str, before: str = "", after: str = "",
+          ip: str = ""):
+    """写操作审计（批次 B：新增 ip；PRD 验收要求「人、时间、动作、对象、IP」）。
+
+    注意：本函数不做企业隔离过滤，调用方必须先用 current_ent(user) 拿到所属企业，
+    并确保对方有权限执行该操作（同 store 里按主键改行的方法）。
+    """
     conn.execute("INSERT INTO audit_log(enterprise_id,actor,table_name,record_id,action,"
-                 "before_val,after_val) VALUES(?,?,?,?,?,?,?)",
-                 (enterprise_id, actor, table, record_id, action, before, after))
+                 "before_val,after_val,ip) VALUES(?,?,?,?,?,?,?,?)",
+                 (enterprise_id, actor, table, record_id, action, before, after, ip))
     conn.commit()
 
 

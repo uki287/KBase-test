@@ -48,3 +48,17 @@ def current_ent(user: dict) -> str:
     否则所有企业的数据都会落到同一个默认企业里，隔离形同不存在。
     """
     return (user or {}).get("ent") or settings.ENTERPRISE_ID
+
+
+def client_ip(req: Request) -> str:
+    """取调用方 IP（批次 B：审计日志需记录 IP）。
+
+    经 nginx 等反代时 `X-Forwarded-For` 才是真实来源，取其首个值；
+    直连场景取 socket 对端地址。
+    """
+    forwarded = req.headers.get("x-forwarded-for")
+    if forwarded:
+        first = forwarded.split(",")[0].strip()
+        if first:
+            return first
+    return req.client.host if req.client else ""
